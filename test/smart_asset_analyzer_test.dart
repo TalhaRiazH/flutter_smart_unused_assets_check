@@ -464,4 +464,79 @@ min_template_dir_depth: 3
     expect(config.pathAliases['assets/images/'], 'assets/bundled_media/');
     expect(config.minTemplateDirDepth, 3);
   });
+
+  test('flutter_launcher_icons / splash paths in pubspec are used', () {
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/images/app_icon.png',
+        'assets/images/splash_logo.webp',
+        'assets/images/orphan.png',
+      ],
+      sources: const {'lib/empty.dart': ''},
+      toolConfigs: const {
+        'pubspec.yaml': '''
+name: demo
+flutter_launcher_icons:
+  image_path: assets/images/app_icon.png
+flutter_native_splash:
+  image: assets/images/splash_logo.webp
+flutter:
+  assets:
+    - assets/images/orphan.png
+''',
+      },
+    );
+
+    expect(
+      result.used.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/images/app_icon.png',
+        'assets/images/splash_logo.webp',
+      ],
+    );
+    // flutter: assets: inventory alone must NOT mark orphan as used
+    expect(result.unused.map((r) => r.assetPath), ['assets/images/orphan.png']);
+  });
+
+  test('private _ArtCardImage forwarding Image.asset is used', () {
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/images/painting/art_card_a.jpg',
+        'assets/images/painting/art_card_b.jpg',
+      ],
+      sources: const {
+        'lib/art.dart': r"""
+class AppImages {
+  static const _painting = 'assets/images/painting';
+  static const artCardA = '$_painting/art_card_a.jpg';
+  static const artCardB = '$_painting/art_card_b.jpg';
+}
+
+class _ArtCardImage extends StatelessWidget {
+  const _ArtCardImage({required this.path});
+  final String path;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(path);
+}
+
+Widget gallery() => Column(
+  children: [
+    _ArtCardImage(path: AppImages.artCardA),
+    _ArtCardImage(path: AppImages.artCardB),
+  ],
+);
+""",
+      },
+    );
+
+    expect(
+      result.used.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/images/painting/art_card_a.jpg',
+        'assets/images/painting/art_card_b.jpg',
+      ],
+    );
+    expect(result.unused, isEmpty);
+  });
 }

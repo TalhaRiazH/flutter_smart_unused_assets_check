@@ -88,8 +88,9 @@ void runUnusedAssetsCli(List<String> args) {
     'template_only=${result.templateOnlyCount}',
   );
   stdout.writeln(
-    'Note: unused=0 does NOT mean the app is clean — review unresolved '
-    'and likelyUsed.\n',
+    'Note: UNUSED is a review list, not a mass-delete list. Also check '
+    'launcher/splash tool configs, custom loaders, and duplicate trees.\n'
+    'unused=0 does NOT mean the app is clean.\n',
   );
 
   if (result.duplicateTreeHints.isNotEmpty) {
@@ -158,7 +159,7 @@ void _printSection(String title, List<SmartAssetReport> reports) {
 
 void _printUnused(List<SmartAssetReport> reports) {
   stdout.writeln(
-    '=== UNUSED (safe delete candidates) (${reports.length}) ===',
+    '=== UNUSED (review before deleting) (${reports.length}) ===',
   );
   if (reports.isEmpty) {
     stdout.writeln('(none)\n');

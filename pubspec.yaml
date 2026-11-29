@@ -1,8 +1,8 @@
 name: flutter_smart_unused_assets_check
 description: >
-  Finds unused Flutter assets with honest confidence tiers — narrow dynamic
-  templates, multi-hop loaders, aliases — without false-clean UNUSED=0 scans.
-version: 0.4.2
+  Finds unused Flutter assets with honest confidence tiers — Dart loaders,
+  launcher/splash tool configs, nested widget hops — UNUSED is a review list.
+version: 0.5.0
 homepage: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 repository: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 issue_tracker: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check/issues

@@ -1,3 +1,11 @@
+## 0.5.0
+
+* Treat `flutter_launcher_icons` / `flutter_native_splash` paths in pubspec
+  (and dedicated yaml) as **USED** — not Dart-only.
+* Detect private path-forwarding widgets (`_ArtCardImage` → `Image.asset`).
+* Heuristic wrappers accept `_NameImage(` (leading underscore).
+* Docs/CLI: UNUSED is a **review list**, not a mass-delete list.
+
 ## 0.4.2
 
 * Add `bin/flutter_smart_unused_assets_check.dart` so

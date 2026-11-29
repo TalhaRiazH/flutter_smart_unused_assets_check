@@ -9,9 +9,10 @@ CLI for **any** Flutter app that finds unused assets with honest confidence tier
 | **USED** | Confirmed loader / multi-hop (`AppImages → model.field → *Image(path:)`) | OK |
 | **LIKELY_USED** | Matches a **narrow** dynamic template only (e.g. `…/animals/*.png`) | Warning |
 | **UNRESOLVED** | Path/const/field evidence, no confirmed loader | Review |
-| **UNUSED** | No resolved evidence — delete candidate | Fails (`1`) |
+| **UNUSED** | No resolved evidence — **review list**, not a mass-delete list | Fails (`1`) |
 
-**`unused=0` does not mean the app is clean.** Always read unresolved + likelyUsed.
+**`unused=0` does not mean the app is clean.**  
+**Do not mass-delete UNUSED** without checking launcher/splash tool configs, custom loaders, and duplicate trees.
 
 ## What stays unused (on purpose)
 
@@ -62,14 +63,23 @@ Note: unused=0 does NOT mean the app is clean — review unresolved and likelyUs
 | `--fail-on-unresolved` | Also exit `1` on unresolved |
 | `--types images,svg,audio` | Limit extensions |
 
+## Also detected (not only Dart Image.asset)
+
+- `flutter_launcher_icons` / `flutter_native_splash` paths in `pubspec.yaml` or dedicated yaml
+- Private path-forwarding widgets (`_ArtCardImage(path: …)` → `Image.asset(path)`)
+- Multi-hop catalog fields → loaders; narrow dynamic templates → LIKELY_USED
+
+`flutter: assets:` inventory entries alone do **not** count as usage.
+
 ## Precision / recall (honest)
 
-Static analysis cannot prove every runtime path. This tool optimizes for:
+Static analysis cannot prove every runtime path. Trust buckets for **triage**:
 
-1. **UNUSED you can trust enough to delete** (high precision)
-2. **Not hiding dead files** inside a giant “indirect” bucket (0.3.0 regression)
+1. UNUSED ≈ candidates to investigate (not auto-delete)
+2. Spot-check launcher icons, splash, and custom widget hops
+3. Prefer that over a false clean bill (0.3.0 regression)
 
-LIKELY_USED and UNRESOLVED need human review. Prefer that over a false clean bill.
+LIKELY_USED and UNRESOLVED always need human review.
 
 ## Author
 

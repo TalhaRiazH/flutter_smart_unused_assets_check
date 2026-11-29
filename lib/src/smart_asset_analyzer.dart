@@ -2,6 +2,7 @@ import 'file_scan_stub.dart' if (dart.library.io) 'file_scan_io.dart' as fs;
 
 import 'smart_asset_config.dart';
 import 'smart_asset_issue.dart';
+import 'tool_config_assets.dart';
 
 /// Narrow dynamic path pattern (never a whole asset-pack root).
 class _DynamicPattern {
@@ -115,13 +116,19 @@ class SmartAssetAnalyzer {
       for (final path in dartFiles)
         _projectRelative(root, path): fs.readFileAsString(path),
     };
-    return _scan(assets: assets, sources: sources);
+    final toolConfigs = _loadToolConfigs(root);
+    return _scan(
+      assets: assets,
+      sources: sources,
+      toolConfigs: toolConfigs,
+    );
   }
 
   /// Analyze in-memory sources (unit tests).
   SmartAssetScanResult scanSources({
     required List<String> assets,
     required Map<String, String> sources,
+    Map<String, String> toolConfigs = const {},
   }) {
     final normalized =
         assets.map(_normalizeAssetKey).toList(growable: false);
@@ -129,12 +136,33 @@ class SmartAssetAnalyzer {
       for (final e in sources.entries)
         e.key.replaceAll('\\', '/'): e.value,
     };
-    return _scan(assets: normalized, sources: normalizedSources);
+    return _scan(
+      assets: normalized,
+      sources: normalizedSources,
+      toolConfigs: toolConfigs,
+    );
+  }
+
+  Map<String, String> _loadToolConfigs(String root) {
+    const files = [
+      'pubspec.yaml',
+      'flutter_launcher_icons.yaml',
+      'flutter_native_splash.yaml',
+    ];
+    final out = <String, String>{};
+    for (final name in files) {
+      final path = '$root/$name';
+      if (fs.fileExists(path)) {
+        out[name] = fs.readFileAsString(path);
+      }
+    }
+    return out;
   }
 
   SmartAssetScanResult _scan({
     required List<String> assets,
     required Map<String, String> sources,
+    Map<String, String> toolConfigs = const {},
   }) {
     final consts = _buildConstTable(sources);
     final assetsByKey = _buildAssetsByKey(assets);
@@ -146,11 +174,23 @@ class SmartAssetAnalyzer {
       }
     }
 
+    final sessionApis = <String>{
+      ..._apiNames(),
+      ..._discoverPathForwardingWidgets(sources),
+    };
+
     final fieldToAssets = <String, Set<String>>{};
     final refsByAsset = <String, List<SmartAssetReference>>{
       for (final asset in assets) asset: <SmartAssetReference>[],
     };
     final mentionedStems = <String>{};
+
+    _applyToolConfigUsage(
+      toolConfigs: toolConfigs,
+      assetsByKey: assetsByKey,
+      refsByAsset: refsByAsset,
+      mentionedStems: mentionedStems,
+    );
 
     for (final sourceEntry in sources.entries) {
       final dartFile = sourceEntry.key;
@@ -164,6 +204,7 @@ class SmartAssetAnalyzer {
         assetsByKey: assetsByKey,
         refsByAsset: refsByAsset,
         mentionedStems: mentionedStems,
+        sessionApis: sessionApis,
       );
 
       _collectInterpolatedLiterals(
@@ -175,6 +216,7 @@ class SmartAssetAnalyzer {
         refsByAsset: refsByAsset,
         fieldToAssets: fieldToAssets,
         mentionedStems: mentionedStems,
+        sessionApis: sessionApis,
       );
 
       _collectConstAndWrapperUsage(
@@ -183,6 +225,7 @@ class SmartAssetAnalyzer {
         dartFile: dartFile,
         constToAssets: constToAssets,
         refsByAsset: refsByAsset,
+        sessionApis: sessionApis,
       );
 
       _collectFieldBindings(
@@ -200,6 +243,7 @@ class SmartAssetAnalyzer {
         constToAssets: constToAssets,
         assetsByKey: assetsByKey,
         refsByAsset: refsByAsset,
+        sessionApis: sessionApis,
       );
 
       _collectMultiHopUsage(
@@ -208,6 +252,7 @@ class SmartAssetAnalyzer {
         dartFile: dartFile,
         fieldToAssets: fieldToAssets,
         refsByAsset: refsByAsset,
+        sessionApis: sessionApis,
       );
     }
 
@@ -271,7 +316,9 @@ class SmartAssetAnalyzer {
               '(check --path-alias / extension).';
         } else {
           reason = SmartAssetUnusedReason.noReference;
-          note = 'No resolved Dart reference — safe delete candidate.';
+          note =
+              'No resolved Dart/tool-config reference — review before deleting '
+              '(launcher/splash/pubspec tools, custom loaders, duplicates).';
         }
       } else if (usage == SmartAssetUsageKind.likelyUsed) {
         note =
@@ -387,9 +434,105 @@ class SmartAssetAnalyzer {
     return out;
   }
 
-  SmartAssetUsageKind _evidenceKind(String source, int offset) {
-    if (_isInsideUsageApi(source, offset)) return SmartAssetUsageKind.used;
+  SmartAssetUsageKind _evidenceKind(
+    String source,
+    int offset,
+    Set<String> sessionApis,
+  ) {
+    if (_isInsideUsageApi(source, offset, sessionApis)) {
+      return SmartAssetUsageKind.used;
+    }
     return SmartAssetUsageKind.unresolved;
+  }
+
+  void _applyToolConfigUsage({
+    required Map<String, String> toolConfigs,
+    required Map<String, Set<String>> assetsByKey,
+    required Map<String, List<SmartAssetReference>> refsByAsset,
+    required Set<String> mentionedStems,
+  }) {
+    const extractor = ToolConfigAssetExtractor();
+    const dedicated = {
+      'flutter_launcher_icons.yaml',
+      'flutter_native_splash.yaml',
+    };
+    for (final entry in toolConfigs.entries) {
+      final paths = extractor.extract(
+        entry.value,
+        dedicatedToolFile: dedicated.contains(entry.key),
+      );
+      for (final path in paths) {
+        mentionedStems.add(_stem(path));
+        final found = _assetsForPath(path, assetsByKey);
+        for (final asset in found) {
+          refsByAsset[asset]!.add(
+            SmartAssetReference(
+              file: entry.key,
+              line: 1,
+              kind: SmartAssetUsageKind.used,
+              snippet:
+                  'Tool config path `$path` (launcher / splash / icon)',
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  /// Widgets that take a path field and forward it to Image.asset / similar.
+  Set<String> _discoverPathForwardingWidgets(Map<String, String> sources) {
+    final found = <String>{};
+    final classRe = RegExp(r'class\s+(_?[A-Z]\w*)\b');
+    final fields = config.pathFieldNames.join('|');
+    final forwardRe = RegExp(
+      '(?:Image\\s*\\.\\s*asset|SvgPicture\\s*\\.\\s*asset|'
+      'AssetImage|ExactAssetImage|Lottie\\s*\\.\\s*asset|'
+      'DecorationImage)\\s*\\([^;]{0,200}\\b(?:this\\.)?(?:$fields)\\b',
+      multiLine: true,
+    );
+    final fieldDecl = RegExp(
+      '(?:required\\s+)?(?:this\\.)?(?:$fields)\\b|'
+      'final\\s+String\\s+(?:$fields)\\b',
+    );
+
+    for (final source in sources.values) {
+      for (final match in classRe.allMatches(source)) {
+        final name = match.group(1)!;
+        final brace = source.indexOf('{', match.end);
+        if (brace < 0) continue;
+        final body = _extractBraceBody(source, brace);
+        if (body == null) continue;
+        if (!fieldDecl.hasMatch(body)) continue;
+        if (!forwardRe.hasMatch(body)) continue;
+        found.add(name);
+      }
+    }
+    return found;
+  }
+
+  String? _extractBraceBody(String source, int openBraceIndex) {
+    if (openBraceIndex < 0 || openBraceIndex >= source.length) return null;
+    if (source[openBraceIndex] != '{') return null;
+    var depth = 0;
+    for (var i = openBraceIndex; i < source.length; i++) {
+      final ch = source[i];
+      if (ch == '/' && i + 1 < source.length && source[i + 1] == '/') {
+        final nl = source.indexOf('\n', i);
+        i = nl < 0 ? source.length : nl;
+        continue;
+      }
+      if (ch == "'" || ch == '"') {
+        i = _skipString(source, i) - 1;
+        continue;
+      }
+      if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) return source.substring(openBraceIndex, i + 1);
+      }
+    }
+    return null;
   }
 
   void _collectLiteralMentions({
@@ -399,6 +542,7 @@ class SmartAssetAnalyzer {
     required Map<String, Set<String>> assetsByKey,
     required Map<String, List<SmartAssetReference>> refsByAsset,
     required Set<String> mentionedStems,
+    required Set<String> sessionApis,
   }) {
     final literal = RegExp('''(['"])([^'"]+?)\\1''');
     for (final match in literal.allMatches(source)) {
@@ -412,7 +556,7 @@ class SmartAssetAnalyzer {
       final found = _assetsForPath(raw, assetsByKey);
       if (found.isEmpty) continue;
 
-      final kind = _evidenceKind(source, match.start);
+      final kind = _evidenceKind(source, match.start, sessionApis);
       final line = _lineNumberForOffset(lines, match.start);
       for (final asset in found) {
         refsByAsset[asset]!.add(
@@ -436,6 +580,7 @@ class SmartAssetAnalyzer {
     required Map<String, List<SmartAssetReference>> refsByAsset,
     required Map<String, Set<String>> fieldToAssets,
     required Set<String> mentionedStems,
+    required Set<String> sessionApis,
   }) {
     final literal = RegExp(r'''(['"])([^'"]*\$[^'"]*)\1''');
     for (final match in literal.allMatches(source)) {
@@ -448,7 +593,7 @@ class SmartAssetAnalyzer {
       final found = _assetsForPath(resolved, assetsByKey);
       if (found.isEmpty) continue;
 
-      final kind = _evidenceKind(source, match.start);
+      final kind = _evidenceKind(source, match.start, sessionApis);
       final line = _lineNumberForOffset(lines, match.start);
       for (final asset in found) {
         refsByAsset[asset]!.add(
@@ -473,6 +618,7 @@ class SmartAssetAnalyzer {
     required String dartFile,
     required Map<String, Set<String>> constToAssets,
     required Map<String, List<SmartAssetReference>> refsByAsset,
+    required Set<String> sessionApis,
   }) {
     for (final entry in constToAssets.entries) {
       final symbol = entry.key;
@@ -492,7 +638,7 @@ class SmartAssetAnalyzer {
         for (final match in re.allMatches(source)) {
           if (_isInLineComment(lines, match.start)) continue;
           final line = _lineNumberForOffset(lines, match.start);
-          final kind = _evidenceKind(source, match.start);
+          final kind = _evidenceKind(source, match.start, sessionApis);
           for (final asset in found) {
             refsByAsset[asset]!.add(
               SmartAssetReference(
@@ -567,6 +713,7 @@ class SmartAssetAnalyzer {
     required String dartFile,
     required Map<String, Set<String>> fieldToAssets,
     required Map<String, List<SmartAssetReference>> refsByAsset,
+    required Set<String> sessionApis,
   }) {
     if (fieldToAssets.isEmpty) return;
     final fields = fieldToAssets.keys.map(RegExp.escape).join('|');
@@ -584,7 +731,7 @@ class SmartAssetAnalyzer {
       if (field == null) continue;
       final found = fieldToAssets[field];
       if (found == null || found.isEmpty) continue;
-      if (!_isInsideUsageApi(source, match.start)) continue;
+      if (!_isInsideUsageApi(source, match.start, sessionApis)) continue;
 
       final line = _lineNumberForOffset(lines, match.start);
       for (final asset in found) {
@@ -607,6 +754,7 @@ class SmartAssetAnalyzer {
     required Map<String, Set<String>> constToAssets,
     required Map<String, Set<String>> assetsByKey,
     required Map<String, List<SmartAssetReference>> refsByAsset,
+    required Set<String> sessionApis,
   }) {
     final assign = RegExp(
       r'(?:final|var|const)\s+(\w+)\s*=\s*([^;]+);',
@@ -643,7 +791,7 @@ class SmartAssetAnalyzer {
       final startLine = _lineNumberForOffset(lines, match.start);
       final endLine = (startLine + 25).clamp(0, lines.length);
       final window = lines.sublist(startLine - 1, endLine).join('\n');
-      final usedInApi = _apiNames().any((api) {
+      final usedInApi = sessionApis.any((api) {
         final leaf = api.split('.').last;
         return RegExp(
           '${RegExp.escape(leaf)}\\s*\\([^;]*\\b$varName\\b',
@@ -651,7 +799,7 @@ class SmartAssetAnalyzer {
         ).hasMatch(window);
       }) ||
           RegExp(
-            r'\b[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\([^;]*\b' +
+            r'\b_?[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\([^;]*\b' +
                 varName +
                 r'\b',
             multiLine: true,
@@ -673,11 +821,15 @@ class SmartAssetAnalyzer {
 
   List<String> _apiNames() => [..._builtInApis, ...config.usageApis];
 
-  bool _isInsideUsageApi(String source, int offset) {
+  bool _isInsideUsageApi(
+    String source,
+    int offset,
+    Set<String> sessionApis,
+  ) {
     final start = (offset - 320).clamp(0, source.length);
     var window = _stripLineComments(source.substring(start, offset));
 
-    for (final api in _apiNames()) {
+    for (final api in sessionApis) {
       final parts = api.split('.');
       final RegExp re;
       if (parts.length == 1) {
@@ -691,9 +843,9 @@ class SmartAssetAnalyzer {
       if (re.hasMatch(window)) return true;
     }
 
-    // Generic app wrappers: FooImage( / BarSvg( / …Media(
+    // Generic wrappers, including private `_ArtCardImage(`
     if (RegExp(
-      r'\b[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\(',
+      r'\b_?[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\(',
     ).hasMatch(window)) {
       return true;
     }
@@ -702,14 +854,14 @@ class SmartAssetAnalyzer {
     if (RegExp('(?:$fields)\\s*:\\s*\$').hasMatch(window.trimRight())) {
       final start2 = (offset - 450).clamp(0, source.length);
       final wider = _stripLineComments(source.substring(start2, offset));
-      for (final api in _apiNames()) {
+      for (final api in sessionApis) {
         final name = api.split('.').first;
         if (RegExp('${RegExp.escape(name)}\\s*\\(').hasMatch(wider)) {
           return true;
         }
       }
       if (RegExp(
-        r'\b[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\(',
+        r'\b_?[A-Z]\w*(?:Image|Svg|Icon|Photo|Audio|Lottie|Media|Picture)\s*\(',
       ).hasMatch(wider)) {
         return true;
       }
