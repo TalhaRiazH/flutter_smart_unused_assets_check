@@ -1,0 +1,5 @@
+## 0.1.0
+
+* Initial release: inventory asset folders and classify each file as used in widget APIs, reference-only, or unused.
+* CLI `unused_assets_check` with `--project` / `--assets` and CI-friendly exit codes.
+* Unit tests covering Image.asset, SvgPicture.asset, AssetImage, and bare path constants.

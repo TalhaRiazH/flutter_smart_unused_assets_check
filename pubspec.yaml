@@ -1,0 +1,40 @@
+name: flutter_smart_unused_assets_check
+description: >
+  Finds unused Flutter assets by checking real Image / SvgPicture / AssetImage
+  widget usage — not just whether a path string appears in a file.
+version: 0.1.0
+homepage: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
+repository: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
+issue_tracker: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check/issues
+documentation: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check#readme
+
+topics:
+  - flutter
+  - assets
+  - images
+  - unused
+  - debug
+
+platforms:
+  android:
+  ios:
+  web:
+  macos:
+  windows:
+  linux:
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+executables:
+  unused_assets_check: unused_assets_check
