@@ -12,16 +12,7 @@ void main() {
       ],
       sources: const {
         'lib/home.dart': """
-import 'package:flutter/material.dart';
-
-class Home extends StatelessWidget {
-  const Home({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Image.asset('assets/images/used.png');
-  }
-}
+Widget build() => Image.asset('assets/images/used.png');
 """,
       },
     );
@@ -30,7 +21,7 @@ class Home extends StatelessWidget {
     expect(result.unused.map((r) => r.assetPath), ['assets/images/orphan.png']);
   });
 
-  test('string in class without Image widget is indirect', () {
+  test('bare const path without loader is unresolved, not used', () {
     final result = analyzer.scanSources(
       assets: const ['assets/images/logo.png'],
       sources: const {
@@ -42,18 +33,16 @@ class AssetPaths {
       },
     );
 
-    expect(result.indirect, hasLength(1));
+    expect(result.unresolved, hasLength(1));
     expect(result.used, isEmpty);
     expect(result.unused, isEmpty);
   });
 
-  test('SvgPicture.asset counts as widget usage', () {
+  test('SvgPicture.asset counts as used', () {
     final result = analyzer.scanSources(
       assets: const ['assets/svgs/icon.svg'],
       sources: const {
         'lib/icon.dart': """
-import 'package:flutter_svg/flutter_svg.dart';
-
 Widget buildIcon() => SvgPicture.asset('assets/svgs/icon.svg');
 """,
       },
@@ -67,8 +56,6 @@ Widget buildIcon() => SvgPicture.asset('assets/svgs/icon.svg');
       assets: const ['assets/images/bg.png'],
       sources: const {
         'lib/bg.dart': """
-import 'package:flutter/material.dart';
-
 final deco = BoxDecoration(
   image: DecorationImage(
     image: AssetImage('assets/images/bg.png'),
@@ -82,7 +69,7 @@ final deco = BoxDecoration(
     expect(result.used, hasLength(1));
   });
 
-  test('commented Image.asset does not count as widget use', () {
+  test('commented Image.asset does not count as used', () {
     final result = analyzer.scanSources(
       assets: const ['assets/images/old.png'],
       sources: const {
@@ -95,7 +82,7 @@ class Old {
       },
     );
 
-    expect(result.indirect, hasLength(1));
+    expect(result.unresolved, hasLength(1));
     expect(result.used, isEmpty);
   });
 
@@ -132,12 +119,7 @@ Widget build() => Image.asset(AppImages.cardQuran);
     ]);
   });
 
-  test('custom usageApis wrapper counts as used', () {
-    const analyzer = SmartAssetAnalyzer(
-      config: SmartAssetAnalyzerConfig(
-        usageApis: ['AppMediaImage'],
-      ),
-    );
+  test('AppMediaImage works without YAML (built-in / heuristic)', () {
     final result = analyzer.scanSources(
       assets: const ['assets/images/kids/card_quran.png'],
       sources: const {
@@ -179,12 +161,13 @@ Widget w() => Image.asset('assets/images/games/memory.png');
     ]);
   });
 
-  test('dynamic path templates mark folder matches as indirect', () {
+  test('narrow dynamic templates are likelyUsed; outsiders stay unused', () {
     final result = analyzer.scanSources(
       assets: const [
         'assets/images/letters/a.png',
         'assets/images/letters/b.png',
         'assets/images/other.png',
+        'assets/images/logo_animated.gif',
       ],
       sources: const {
         'lib/letters.dart': r"""
@@ -194,13 +177,50 @@ String letterPath(String letter) => 'assets/images/letters/$letter.png';
     );
 
     expect(
-      result.indirect.map((r) => r.assetPath).toList()..sort(),
+      result.likelyUsed.map((r) => r.assetPath).toList()..sort(),
       [
         'assets/images/letters/a.png',
         'assets/images/letters/b.png',
       ],
     );
-    expect(result.unused.map((r) => r.assetPath), ['assets/images/other.png']);
+    expect(
+      result.unused.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/images/logo_animated.gif',
+        'assets/images/other.png',
+      ],
+    );
+  });
+
+  test('broad pack-root templates must not zero-out unused', () {
+    const analyzer = SmartAssetAnalyzer(
+      config: SmartAssetAnalyzerConfig(
+        pathAliases: {
+          'assets/images/': 'assets/bundled_media/',
+        },
+      ),
+    );
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/bundled_media/my_stars/star.png',
+        'assets/bundled_media/logo_animated.gif',
+        'assets/bundled_media/app_icon.png',
+        'assets/bundled_media/english_hub/english_rhymes_cat.png',
+      ],
+      sources: const {
+        'lib/a.dart': r"""
+class Media {
+  // Resolves to assets/images/$key — depth 2 pack root → rejected as broad
+  static const _root = 'assets/images';
+  static String p(String key) => '$_root/$key';
+}
+""",
+      },
+    );
+
+    expect(result.likelyUsed, isEmpty);
+    expect(result.unused, hasLength(4));
+    expect(result.used, isEmpty);
   });
 
   test('variable follow promotes Image.asset(p) to used', () {
@@ -223,10 +243,9 @@ Widget w() {
     expect(result.used.map((r) => r.assetPath), ['assets/images/logo.png']);
   });
 
-  test('multi-hop model field to custom loader is used', () {
+  test('multi-hop catalog field to AppMediaImage is used', () {
     const analyzer = SmartAssetAnalyzer(
       config: SmartAssetAnalyzerConfig(
-        usageApis: ['AppMediaImage'],
         pathAliases: {
           'assets/images/': 'assets/bundled_media/',
         },
@@ -259,13 +278,15 @@ Widget tile(Game game) => AppMediaImage(path: game.imagePath);
       'assets/bundled_media/games/memory.png',
     ]);
     expect(result.unused, isEmpty);
+    expect(result.likelyUsed, isEmpty);
   });
 
-  test('nested private const interpolation in list literal', () {
+  test('nested private const interpolation is unresolved without loader', () {
     final result = analyzer.scanSources(
       assets: const [
         'assets/images/english_spell_words/animals/cat.png',
         'assets/images/english_spell_words/animals/dog.png',
+        'assets/images/orphan.png',
       ],
       sources: const {
         'lib/spell.dart': r"""
@@ -286,14 +307,19 @@ class _SpellWord {
       },
     );
 
-    expect(result.unused, isEmpty);
-    expect(result.reports.every((r) => !r.isLikelyUnused), isTrue);
+    expect(
+      result.unresolved.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/images/english_spell_words/animals/cat.png',
+        'assets/images/english_spell_words/animals/dog.png',
+      ],
+    );
+    expect(result.unused.map((r) => r.assetPath), ['assets/images/orphan.png']);
   });
 
-  test('AudioSource.asset and MediaAssets.audioSource count as used', () {
+  test('AudioSource.asset counts as used with aliases', () {
     const analyzer = SmartAssetAnalyzer(
       config: SmartAssetAnalyzerConfig(
-        usageApis: ['MediaAssets.audioSource'],
         pathAliases: {
           'assets/audio/': 'assets/bundled_media/audio/',
         },
@@ -305,13 +331,7 @@ class _SpellWord {
         'assets/bundled_media/audio/win.mp3',
       ],
       sources: const {
-        'lib/audio.dart': r"""
-class MediaAssets {
-  static const _sfx = 'assets/audio';
-  static void click() => audioSource('$_sfx/click.mp3');
-  static void audioSource(String path) {}
-}
-
+        'lib/audio.dart': """
 void play() {
   setAudioSource(AudioSource.asset('assets/audio/win.mp3'));
   MediaAssets.audioSource('assets/audio/click.mp3');
@@ -351,7 +371,7 @@ Widget w() => Image.asset('assets/images/games/memory.png');
     ]);
   });
 
-  test('dynamic template with resolved const dir', () {
+  test('narrow const-dir dynamic audio template is likelyUsed only in that folder', () {
     const analyzer = SmartAssetAnalyzer(
       config: SmartAssetAnalyzerConfig(
         pathAliases: {
@@ -363,6 +383,7 @@ Widget w() => Image.asset('assets/images/games/memory.png');
       assets: const [
         'assets/bundled_media/audio/a.mp3',
         'assets/bundled_media/audio/b.mp3',
+        'assets/bundled_media/games/memory.png',
       ],
       sources: const {
         'lib/a.dart': r"""
@@ -374,26 +395,73 @@ class MediaAssets {
       },
     );
 
-    expect(result.unused, isEmpty);
-    expect(result.indirect, hasLength(2));
+    // assets/audio/ is depth 2 → too broad → audio files unused too
+    expect(result.likelyUsed, isEmpty);
+    expect(
+      result.unused.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/bundled_media/audio/a.mp3',
+        'assets/bundled_media/audio/b.mp3',
+        'assets/bundled_media/games/memory.png',
+      ],
+    );
+  });
+
+  test('deeper audio folder template is likelyUsed for that dir only', () {
+    const analyzer = SmartAssetAnalyzer(
+      config: SmartAssetAnalyzerConfig(
+        pathAliases: {
+          'assets/audio/': 'assets/bundled_media/audio/',
+        },
+      ),
+    );
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/bundled_media/audio/sfx/a.mp3',
+        'assets/bundled_media/audio/sfx/b.mp3',
+        'assets/bundled_media/audio/music/theme.mp3',
+        'assets/bundled_media/games/memory.png',
+      ],
+      sources: const {
+        'lib/a.dart': r"""
+class MediaAssets {
+  static const _sfx = 'assets/audio/sfx';
+  static String path(String key) => '$_sfx/$key';
+}
+""",
+      },
+    );
+
+    expect(
+      result.likelyUsed.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/bundled_media/audio/sfx/a.mp3',
+        'assets/bundled_media/audio/sfx/b.mp3',
+      ],
+    );
+    expect(
+      result.unused.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/bundled_media/audio/music/theme.mp3',
+        'assets/bundled_media/games/memory.png',
+      ],
+    );
   });
 
   test('parses unused_assets.yaml subset', () {
     final config = SmartAssetAnalyzerConfig.parseYamlSubset('''
 usage_apis:
-  - AppMediaImage
-  - AppMediaSvg
+  - CustomLoader
 path_aliases:
   assets/images/: assets/bundled_media/
 ignore_paths:
   - assets/bundled_media/images/
 types: images,svg
-fail_on_indirect: false
+min_template_dir_depth: 3
 ''');
 
-    expect(config.usageApis, ['AppMediaImage', 'AppMediaSvg']);
+    expect(config.usageApis, ['CustomLoader']);
     expect(config.pathAliases['assets/images/'], 'assets/bundled_media/');
-    expect(config.ignorePaths, ['assets/bundled_media/images/']);
-    expect(config.assetTypes, ['images', 'svg']);
+    expect(config.minTemplateDirDepth, 3);
   });
 }

@@ -1,6 +1,9 @@
 import 'file_scan_stub.dart' if (dart.library.io) 'file_scan_io.dart' as fs;
 
 /// Configuration for [SmartAssetAnalyzer].
+///
+/// Designed for **any** Flutter app — not one project's layout. Prefer narrow
+/// dynamic templates and evidence-based tiers over shielding whole asset trees.
 class SmartAssetAnalyzerConfig {
   /// Creates analyzer options.
   const SmartAssetAnalyzerConfig({
@@ -8,34 +11,41 @@ class SmartAssetAnalyzerConfig {
     this.pathAliases = const {},
     this.ignorePaths = const [],
     this.failOnIndirect = false,
+    this.failOnUnresolved = false,
     this.assetTypes = const [],
     this.assumeFolderUsedIfTemplate = true,
+    this.minTemplateDirDepth = 3,
     this.pathFieldNames = defaultPathFields,
   });
 
-  /// Extra constructors / APIs that load assets (in addition to built-ins).
-  ///
-  /// Examples: `AppMediaImage`, `MediaAssets.audioSource`.
+  /// Extra constructors / APIs that load assets (in addition to built-ins /
+  /// name heuristics like `*Image(`).
   final List<String> usageApis;
 
   /// Map logical path prefixes to on-disk prefixes.
-  ///
-  /// Example: `{ 'assets/images/': 'assets/bundled_media/' }`.
   final Map<String, String> pathAliases;
 
   /// Asset path prefixes to skip during inventory (project-relative).
   final List<String> ignorePaths;
 
-  /// When `true`, CLI exits `1` for indirect usage too.
+  /// When `true`, CLI exits `1` for unresolved (legacy name: indirect) too.
   final bool failOnIndirect;
 
+  /// When `true`, CLI exits `1` for [SmartAssetUsageKind.unresolved] too.
+  final bool failOnUnresolved;
+
   /// Optional type filters: `images`, `svg`, `audio`, `lottie`, `rive`, `json`.
-  ///
-  /// Empty = all default extensions.
   final List<String> assetTypes;
 
-  /// When `true`, dynamic path templates mark matching folder files as indirect.
+  /// When `true`, **narrow** dynamic templates mark matching files as
+  /// [SmartAssetUsageKind.likelyUsed] (never broad pack roots).
   final bool assumeFolderUsedIfTemplate;
+
+  /// Minimum path segments for a dynamic template directory to be accepted.
+  ///
+  /// Default `3` means `assets/images/animals/` is OK, but `assets/images/`
+  /// and `assets/bundled_media/` are rejected as too broad.
+  final int minTemplateDirDepth;
 
   /// Constructor / model field names treated as asset path carriers.
   final List<String> pathFieldNames;
@@ -52,6 +62,9 @@ class SmartAssetAnalyzerConfig {
     'audioPath',
     'audioAsset',
     'lottiePath',
+    'coverPath',
+    'thumbnail',
+    'thumbPath',
     'file',
     'src',
     'url',
@@ -100,8 +113,13 @@ class SmartAssetAnalyzerConfig {
       pathAliases: {...pathAliases, ...overlay.pathAliases},
       ignorePaths: {...ignorePaths, ...overlay.ignorePaths}.toList(),
       failOnIndirect: failOnIndirect || overlay.failOnIndirect,
-      assetTypes: overlay.assetTypes.isNotEmpty ? overlay.assetTypes : assetTypes,
+      failOnUnresolved: failOnUnresolved || overlay.failOnUnresolved,
+      assetTypes:
+          overlay.assetTypes.isNotEmpty ? overlay.assetTypes : assetTypes,
       assumeFolderUsedIfTemplate: overlay.assumeFolderUsedIfTemplate,
+      minTemplateDirDepth: overlay.minTemplateDirDepth != 3
+          ? overlay.minTemplateDirDepth
+          : minTemplateDirDepth,
       pathFieldNames: overlay.pathFieldNames != defaultPathFields
           ? overlay.pathFieldNames
           : pathFieldNames,
@@ -121,7 +139,9 @@ class SmartAssetAnalyzerConfig {
     final pathAliases = <String, String>{};
     final assetTypes = <String>[];
     var failOnIndirect = false;
+    var failOnUnresolved = false;
     var assumeFolder = true;
+    var minDepth = 3;
     final pathFields = <String>[];
 
     String? listKey;
@@ -194,9 +214,14 @@ class SmartAssetAnalyzerConfig {
         }
       } else if (key == 'fail_on_indirect' || key == 'failOnIndirect') {
         failOnIndirect = value.toLowerCase() == 'true';
+      } else if (key == 'fail_on_unresolved' || key == 'failOnUnresolved') {
+        failOnUnresolved = value.toLowerCase() == 'true';
       } else if (key == 'assume_folder_used_if_template' ||
           key == 'assumeFolderUsedIfTemplate') {
         assumeFolder = value.toLowerCase() != 'false';
+      } else if (key == 'min_template_dir_depth' ||
+          key == 'minTemplateDirDepth') {
+        minDepth = int.tryParse(value) ?? 3;
       }
     }
 
@@ -205,8 +230,10 @@ class SmartAssetAnalyzerConfig {
       pathAliases: pathAliases,
       ignorePaths: ignorePaths,
       failOnIndirect: failOnIndirect,
+      failOnUnresolved: failOnUnresolved,
       assetTypes: assetTypes,
       assumeFolderUsedIfTemplate: assumeFolder,
+      minTemplateDirDepth: minDepth,
       pathFieldNames: pathFields.isEmpty ? defaultPathFields : pathFields,
     );
   }

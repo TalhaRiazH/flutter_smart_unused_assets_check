@@ -1,26 +1,34 @@
-/// How an asset path was classified after scanning Dart sources.
+/// Confidence tier for an inventoried asset.
+///
+/// Order of strength: [used] > [likelyUsed] > [unresolved] > [unused].
 enum SmartAssetUsageKind {
-  /// Loaded via a known asset API / custom [SmartAssetAnalyzerConfig.usageApis]
-  /// with a resolved path (or a multi-hop field that resolves to that path).
+  /// Confirmed load via a known / heuristic asset API (incl. multi-hop).
   used,
 
-  /// Path appears via const/map/wrapper/dynamic template, but not as a confirmed
-  /// direct load — treat as a warning, not a hard unused failure.
-  indirect,
+  /// Narrow dynamic template match only (no file:line path hit).
+  ///
+  /// Not a delete candidate, but also not proof of use.
+  likelyUsed,
 
-  /// On disk / inventoried, with no resolved reference in Dart.
+  /// Path/const/field evidence exists, but no confirmed loader API.
+  unresolved,
+
+  /// No resolved evidence — safe delete candidate for CI.
   unused,
 
-  /// @nodoc Kept for older call sites; same as [used].
+  /// @nodoc Legacy alias of [used].
   widget,
 
-  /// @nodoc Kept for older call sites; same as [indirect].
+  /// @nodoc Legacy alias of [unresolved].
+  indirect,
+
+  /// @nodoc Legacy alias of [unresolved].
   referenceOnly,
 }
 
 /// Why an asset was left unused (when [SmartAssetUsageKind.unused]).
 enum SmartAssetUnusedReason {
-  /// No const, literal, field binding, or dynamic template matched.
+  /// No const, literal, field binding, or narrow template matched.
   noReference,
 
   /// A similar stem/basename exists in Dart but extension or alias missed.
@@ -35,12 +43,13 @@ class SmartAssetReference {
     required this.line,
     required this.kind,
     required this.snippet,
+    this.templateOnly = false,
   });
 
-  /// Relative path of the Dart file.
+  /// Relative path of the Dart file (or synthetic marker).
   final String file;
 
-  /// 1-based line number.
+  /// 1-based line number (`0` for synthetic hits).
   final int line;
 
   /// Classification of this hit.
@@ -48,6 +57,13 @@ class SmartAssetReference {
 
   /// Short surrounding code for the report.
   final String snippet;
+
+  /// True when this hit came only from a dynamic template (no source line).
+  final bool templateOnly;
+
+  /// Real file:line evidence (not synthetic template / binding markers).
+  bool get hasSourceEvidence =>
+      line > 0 && !file.startsWith('(') && !templateOnly;
 
   @override
   String toString() => '$file:$line [${_label(kind)}] $snippet';
@@ -57,9 +73,12 @@ class SmartAssetReference {
       case SmartAssetUsageKind.used:
       case SmartAssetUsageKind.widget:
         return 'used';
+      case SmartAssetUsageKind.likelyUsed:
+        return 'likelyUsed';
+      case SmartAssetUsageKind.unresolved:
       case SmartAssetUsageKind.indirect:
       case SmartAssetUsageKind.referenceOnly:
-        return 'indirect';
+        return 'unresolved';
       case SmartAssetUsageKind.unused:
         return 'unused';
     }
@@ -96,8 +115,14 @@ class SmartAssetReport {
   bool get isUsedInWidget =>
       usage == SmartAssetUsageKind.used || usage == SmartAssetUsageKind.widget;
 
-  /// Safe to treat as delete-candidate (no used/indirect hits).
+  /// Safe to treat as delete-candidate.
   bool get isLikelyUnused => usage == SmartAssetUsageKind.unused;
+
+  /// Only protected by a narrow dynamic template (no path evidence).
+  bool get isTemplateOnly =>
+      usage == SmartAssetUsageKind.likelyUsed &&
+      references.isNotEmpty &&
+      references.every((r) => r.templateOnly || r.line == 0);
 
   @override
   String toString() {
@@ -130,7 +155,7 @@ class SmartAssetScanResult {
   /// How many Dart files were searched.
   final int scannedDartFileCount;
 
-  /// Suggested ignore paths for duplicate trees (e.g. bundled_media/images/).
+  /// Suggested ignore paths for duplicate trees.
   final List<String> duplicateTreeHints;
 
   /// Confirmed unused — safe CI failure candidates.
@@ -138,17 +163,26 @@ class SmartAssetScanResult {
       .where((r) => r.usage == SmartAssetUsageKind.unused)
       .toList(growable: false);
 
-  /// Indirect / unresolved / const-map / dynamic-template usage.
-  List<SmartAssetReport> get indirect => reports
+  /// Narrow dynamic-template matches (not proof, not delete candidates).
+  List<SmartAssetReport> get likelyUsed => reports
+      .where((r) => r.usage == SmartAssetUsageKind.likelyUsed)
+      .toList(growable: false);
+
+  /// Path/const/field evidence without a confirmed loader.
+  List<SmartAssetReport> get unresolved => reports
       .where(
         (r) =>
+            r.usage == SmartAssetUsageKind.unresolved ||
             r.usage == SmartAssetUsageKind.indirect ||
             r.usage == SmartAssetUsageKind.referenceOnly,
       )
       .toList(growable: false);
 
-  /// @nodoc Alias of [indirect].
-  List<SmartAssetReport> get referenceOnly => indirect;
+  /// @nodoc Legacy name — evidence-based unresolved only (not templates).
+  List<SmartAssetReport> get indirect => unresolved;
+
+  /// @nodoc Alias of [unresolved].
+  List<SmartAssetReport> get referenceOnly => unresolved;
 
   /// Confirmed used via asset APIs.
   List<SmartAssetReport> get used => reports
@@ -158,4 +192,13 @@ class SmartAssetScanResult {
             r.usage == SmartAssetUsageKind.widget,
       )
       .toList(growable: false);
+
+  /// Template-only likely-used count (no file:line path hit).
+  int get templateOnlyCount =>
+      reports.where((r) => r.isTemplateOnly).length;
+
+  /// Unresolved that have at least one real source hit.
+  int get unresolvedWithEvidenceCount => unresolved
+      .where((r) => r.references.any((ref) => ref.hasSourceEvidence))
+      .length;
 }

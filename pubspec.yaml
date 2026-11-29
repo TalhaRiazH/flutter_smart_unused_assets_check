@@ -1,8 +1,8 @@
 name: flutter_smart_unused_assets_check
 description: >
-  Finds unused Flutter assets via multi-hop path pipelines, const resolution,
-  aliases, stem matching, audio APIs, and unused_assets.yaml config.
-version: 0.3.0
+  Finds unused Flutter assets with honest confidence tiers — narrow dynamic
+  templates, multi-hop loaders, aliases — without false-clean UNUSED=0 scans.
+version: 0.4.0
 homepage: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 repository: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 issue_tracker: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check/issues

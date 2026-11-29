@@ -12,18 +12,22 @@ void main(List<String> args) {
   }
 
   final projectRoot = _flagValue(args, '--project') ?? Directory.current.path;
-  final configPath = _flagValue(args, '--config') ??
-      '$projectRoot/unused_assets.yaml';
+  final configPath =
+      _flagValue(args, '--config') ?? '$projectRoot/unused_assets.yaml';
 
   var config = SmartAssetAnalyzerConfig.loadFromFile(configPath) ??
       const SmartAssetAnalyzerConfig();
 
   final typesFlag = _flagValue(args, '--types');
+  final minDepth = int.tryParse(_flagValue(args, '--min-template-depth') ?? '');
   final cliConfig = SmartAssetAnalyzerConfig(
     usageApis: _multiFlag(args, '--usage-api'),
     pathAliases: _parseAliases(_multiFlag(args, '--path-alias')),
     ignorePaths: _multiFlag(args, '--ignore-path'),
-    failOnIndirect: args.contains('--fail-on-indirect'),
+    failOnIndirect: args.contains('--fail-on-indirect') ||
+        args.contains('--fail-on-unresolved'),
+    failOnUnresolved: args.contains('--fail-on-unresolved') ||
+        args.contains('--fail-on-indirect'),
     assetTypes: typesFlag == null
         ? const []
         : typesFlag
@@ -32,6 +36,7 @@ void main(List<String> args) {
             .where((e) => e.isNotEmpty)
             .toList(),
     assumeFolderUsedIfTemplate: config.assumeFolderUsedIfTemplate,
+    minTemplateDirDepth: minDepth ?? config.minTemplateDirDepth,
   );
   config = config.merge(cliConfig);
   if (args.contains('--no-assume-folder-templates')) {
@@ -40,8 +45,10 @@ void main(List<String> args) {
       pathAliases: config.pathAliases,
       ignorePaths: config.ignorePaths,
       failOnIndirect: config.failOnIndirect,
+      failOnUnresolved: config.failOnUnresolved,
       assetTypes: config.assetTypes,
       assumeFolderUsedIfTemplate: false,
+      minTemplateDirDepth: config.minTemplateDirDepth,
       pathFieldNames: config.pathFieldNames,
     );
   }
@@ -68,6 +75,20 @@ void main(List<String> args) {
     'Scanned ${result.scannedAssetCount} asset(s) across '
     '${result.scannedDartFileCount} Dart file(s).\n',
   );
+  stdout.writeln(
+    'Summary: used=${result.used.length}  '
+    'likelyUsed=${result.likelyUsed.length}  '
+    'unresolved=${result.unresolved.length}  '
+    'unused=${result.unused.length}',
+  );
+  stdout.writeln(
+    '  unresolved_with_evidence=${result.unresolvedWithEvidenceCount}  '
+    'template_only=${result.templateOnlyCount}',
+  );
+  stdout.writeln(
+    'Note: unused=0 does NOT mean the app is clean — review unresolved '
+    'and likelyUsed.\n',
+  );
 
   if (result.duplicateTreeHints.isNotEmpty) {
     stdout.writeln('Duplicate-tree hint — consider --ignore-path:');
@@ -77,29 +98,37 @@ void main(List<String> args) {
     stdout.writeln();
   }
 
-  _printSection('USED (confirmed asset API / multi-hop load)', result.used);
+  _printSection('USED (confirmed loader / multi-hop)', result.used);
   _printSection(
-    'INDIRECT (const / map / field / dynamic — warning only)',
-    result.indirect,
+    'LIKELY_USED (narrow dynamic template only — not proof)',
+    result.likelyUsed,
+  );
+  _printSection(
+    'UNRESOLVED (referenced, no confirmed loader — review)',
+    result.unresolved,
   );
   _printUnused(result.unused);
 
   final unusedCount = result.unused.length;
-  final indirectCount = result.indirect.length;
+  final unresolvedCount = result.unresolved.length;
 
-  if (unusedCount == 0 && indirectCount == 0) {
+  if (unusedCount == 0 &&
+      unresolvedCount == 0 &&
+      result.likelyUsed.isEmpty) {
     stdout.writeln('All assets look used in asset APIs.');
     exit(0);
   }
 
   stdout.writeln(
-    '\n$unusedCount confirmed unused, $indirectCount indirect/unresolved.',
+    '\n$unusedCount unused (CI), $unresolvedCount unresolved, '
+    '${result.likelyUsed.length} likelyUsed(template).',
   );
 
   if (unusedCount > 0) {
     exit(1);
   }
-  if (config.failOnIndirect && indirectCount > 0) {
+  if ((config.failOnUnresolved || config.failOnIndirect) &&
+      unresolvedCount > 0) {
     exit(1);
   }
   exit(0);
@@ -113,6 +142,9 @@ void _printSection(String title, List<SmartAssetReport> reports) {
   }
   for (final report in reports) {
     stdout.writeln(report.assetPath);
+    if (report.note != null) {
+      stdout.writeln('  note: ${report.note}');
+    }
     for (final ref in report.references) {
       stdout.writeln(
         '  ${ref.file}:${ref.line}  [${ref.kind.name}]  ${ref.snippet}',
@@ -124,7 +156,7 @@ void _printSection(String title, List<SmartAssetReport> reports) {
 
 void _printUnused(List<SmartAssetReport> reports) {
   stdout.writeln(
-    '=== UNUSED (confirmed — no resolved reference) (${reports.length}) ===',
+    '=== UNUSED (safe delete candidates) (${reports.length}) ===',
   );
   if (reports.isEmpty) {
     stdout.writeln('(none)\n');
@@ -198,42 +230,30 @@ List<String> _multiFlag(List<String> args, String name) {
 
 void _usage() {
   stdout.writeln('''
-flutter_smart_unused_assets_check — find unused Flutter assets
+flutter_smart_unused_assets_check — find unused Flutter assets (any app)
 
-Usage:
-  dart run flutter_smart_unused_assets_check [options]
+Confidence tiers:
+  USED         confirmed loader / multi-hop
+  LIKELY_USED  narrow dynamic template only (not proof)
+  UNRESOLVED   referenced without confirmed loader
+  UNUSED       safe delete candidate (CI fails on these)
 
 Options:
-  --project PATH              Flutter app root (default: .)
-  --config PATH               Config file (default: unused_assets.yaml)
-  --assets PATH               Asset folder (repeatable)
-  --usage-api NAME            Extra loader API (repeatable)
-  --path-alias L=P            Logical=physical prefix map (repeatable)
-  --ignore-path PREFIX        Skip inventory under prefix (repeatable)
-  --types images,svg,audio    Limit inventory extensions
-  --fail-on-indirect          Exit 1 on indirect usage too
-  --no-assume-folder-templates  Do not mark dynamic-template folders indirect
-  -h, --help                  Show this help
+  --project PATH
+  --config PATH                 default: unused_assets.yaml
+  --assets PATH                 repeatable
+  --usage-api NAME              extra loader (repeatable)
+  --path-alias L=P              logical=physical prefix
+  --ignore-path PREFIX
+  --types images,svg,audio
+  --min-template-depth N        default 3 (blocks assets/images/ roots)
+  --fail-on-unresolved          also exit 1 on unresolved
+  --no-assume-folder-templates
+  -h, --help
 
-Config file (unused_assets.yaml):
-  usage_apis:
-    - AppMediaImage
-    - AppMediaSvg
-    - MediaAssets.audioSource
-  path_aliases:
-    assets/images/: assets/bundled_media/
-  ignore_paths:
-    - assets/bundled_media/images/
-  types: images,svg
-
-Exit codes:
-  0  no confirmed unused (indirect alone does not fail)
-  1  confirmed unused (or indirect if --fail-on-indirect)
-  2  invalid arguments / missing paths
-
-Note:
-  Resolves const concat, model field multi-hop (AppImages → game.imagePath →
-  AppMediaImage), aliases, stem (.png↔.webp), and dynamic templates.
-  Large apps still need usage_apis + path_aliases for custom loaders.
+Important:
+  unused=0 does NOT mean the app is clean.
+  Broad templates like assets/images/\$x are ignored so they cannot hide
+  dead assets under an entire pack root.
 ''');
 }

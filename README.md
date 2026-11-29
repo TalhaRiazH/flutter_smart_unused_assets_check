@@ -1,102 +1,75 @@
 # flutter_smart_unused_assets_check
 
-**CLI** that finds unused Flutter assets by resolving **real load pipelines** — not only `Image.asset('literal')`.
+CLI for **any** Flutter app that finds unused assets with honest confidence tiers — not a fake green scan.
 
-It follows const concatenation, model fields (`imagePath: AppImages.x` → `AppMediaImage(path: game.imagePath)`), path aliases, stem matches (`.png` ↔ `.webp`), audio APIs, and dynamic templates.
+## Confidence tiers
 
-**USED** = confirmed load via a known/configured API or multi-hop field into one.  
-**INDIRECT** = const / catalog / dynamic template (warning).  
-**UNUSED** = no resolved reference — only this fails CI by default.
+| Tier | Meaning | CI |
+| --- | --- | --- |
+| **USED** | Confirmed loader / multi-hop (`AppImages → model.field → *Image(path:)`) | OK |
+| **LIKELY_USED** | Matches a **narrow** dynamic template only (e.g. `…/animals/*.png`) | Warning |
+| **UNRESOLVED** | Path/const/field evidence, no confirmed loader | Review |
+| **UNUSED** | No resolved evidence — delete candidate | Fails (`1`) |
 
-![CLI showing USED assets](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_used.png)
+**`unused=0` does not mean the app is clean.** Always read unresolved + likelyUsed.
 
-![CLI unused summary](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_unused.png)
+## What stays unused (on purpose)
+
+Broad templates like `'$_root/$key'` where `_root` is `assets/images` or `assets/bundled_media` are **rejected**. They must not shield `my_stars/`, `logo_animated.gif`, or other unrelated trees.
+
+A template only covers **direct children** of its resolved directory, with optional extension / name prefix:
+
+- `'$_animalsDir/$name.png'` → only `…/animals/*.png`
+- not everything under `assets/bundled_media/`
+
+## Install
 
 ```bash
 flutter pub add flutter_smart_unused_assets_check --dev
-dart run flutter_smart_unused_assets_check
+dart run flutter_smart_unused_assets_check --assets assets
 ```
 
-## Recommended: `unused_assets.yaml`
+### Optional `unused_assets.yaml`
 
 ```yaml
+# Only what your app needs — works for any project layout
 usage_apis:
-  - AppMediaImage
-  - AppMediaSvg
-  - MediaAssets.audioSource
+  - MyCustomAssetWidget   # extras beyond built-in *Image / *Svg heuristics
 path_aliases:
   assets/images/: assets/bundled_media/
 ignore_paths:
   - assets/bundled_media/images/
 types: images,svg,audio
+min_template_dir_depth: 3   # default; blocks shallow pack roots
 ```
 
-Then:
+Built-ins already include common wrappers (`AppMediaImage`, `AppMediaSvg`, `AudioSource.asset`, …) plus a heuristic for names ending in `Image` / `Svg` / `Media` / etc.
 
-```bash
-dart run flutter_smart_unused_assets_check --assets assets
+## CLI summary line
+
+```text
+Summary: used=378  likelyUsed=12  unresolved=40  unused=15
+  unresolved_with_evidence=40  template_only=12
+Note: unused=0 does NOT mean the app is clean — review unresolved and likelyUsed.
 ```
-
-CLI flags still work and merge on top of the file (`--usage-api`, `--path-alias`, `--ignore-path`, `--types`, `--config`).
-
-## What 0.3 resolves
-
-| Pattern | Result |
-| --- | --- |
-| `'$_kidsHome/card.png'` const concat | Full path |
-| `Game(imagePath: AppImages.x)` → `AppMediaImage(path: game.imagePath)` | **USED** (multi-hop) |
-| `_SpellWord(imageAsset: '$_dir/cat.png')` | Resolved + catalog field |
-| `AudioSource.asset` / `MediaAssets.audioSource` | Built-in + `--usage-api` |
-| Logical `assets/images/…` → disk `bundled_media/…` | `--path-alias` |
-| Dart `.png` / disk `.webp` | Stem match |
-| `'$_sfx/$key'` / `'…/$letter.png'` | Folder → **INDIRECT** |
-
-## CLI
 
 | Flag | Purpose |
 | --- | --- |
-| `--config PATH` | Config file (default `unused_assets.yaml`) |
-| `--assets PATH` | Asset root (repeatable) |
-| `--usage-api NAME` | Custom loader (repeatable) |
+| `--config` | Config path (default `unused_assets.yaml`) |
 | `--path-alias L=P` | Logical → disk prefix |
-| `--ignore-path PREFIX` | Skip inventory |
+| `--usage-api NAME` | Extra loader |
+| `--min-template-depth N` | Default `3` |
+| `--fail-on-unresolved` | Also exit `1` on unresolved |
 | `--types images,svg,audio` | Limit extensions |
-| `--fail-on-indirect` | Also fail CI on indirect |
-| `--no-assume-folder-templates` | Don’t mark dynamic folders indirect |
 
-### Exit codes
+## Precision / recall (honest)
 
-| Code | Meaning |
-| --- | --- |
-| `0` | No confirmed unused |
-| `1` | Confirmed unused (or indirect with `--fail-on-indirect`) |
-| `2` | Bad args / missing folders |
+Static analysis cannot prove every runtime path. This tool optimizes for:
 
-## Honesty / limits
+1. **UNUSED you can trust enough to delete** (high precision)
+2. **Not hiding dead files** inside a giant “indirect” bucket (0.3.0 regression)
 
-Static analysis cannot prove every runtime path. Prefer deleting only **UNUSED**. Review **INDIRECT** by hand.
-
-Still hard without config: highly dynamic builders, generated paths outside `lib/`, and loaders not listed in `usage_apis`.
-
-If the tool suggests a duplicate-tree ignore (e.g. `bundled_media/images/` vs `bundled_media/`), add it to `ignore_paths`.
-
-## Programmatic API
-
-```dart
-import 'package:flutter_smart_unused_assets_check/static.dart';
-
-final result = SmartAssetAnalyzer(
-  config: SmartAssetAnalyzerConfig.loadFromFile('unused_assets.yaml') ??
-      const SmartAssetAnalyzerConfig(
-        usageApis: ['AppMediaImage'],
-        pathAliases: {'assets/images/': 'assets/bundled_media/'},
-      ),
-).scanProject(projectRoot: '.', assetPaths: ['assets']);
-
-for (final u in result.unused) {
-  print('${u.assetPath} — ${u.note}');
-}
-```
+LIKELY_USED and UNRESOLVED need human review. Prefer that over a false clean bill.
 
 ## Author
 
