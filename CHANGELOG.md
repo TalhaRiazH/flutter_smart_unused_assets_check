@@ -1,3 +1,7 @@
+## 0.4.1
+
+* Register package-named executable so `dart run flutter_smart_unused_assets_check` works without `:unused_assets_check`.
+
 ## 0.4.0
 
 * **Regression fix:** dynamic templates no longer shield whole pack roots.
