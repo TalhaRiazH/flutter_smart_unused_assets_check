@@ -1,3 +1,7 @@
+## 0.1.1
+
+* Add an example app demonstrating used, reference-only, and unused assets.
+
 ## 0.1.0
 
 * Initial release: inventory asset folders and classify each file as used in widget APIs, reference-only, or unused.
