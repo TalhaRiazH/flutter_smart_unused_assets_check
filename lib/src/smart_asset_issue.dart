@@ -1,13 +1,21 @@
-/// How an asset path was found in source.
+/// How an asset path was classified after scanning Dart sources.
 enum SmartAssetUsageKind {
-  /// Used inside Image.asset / AssetImage / SvgPicture.asset / similar APIs.
+  /// Loaded via a known asset API / custom [SmartAssetAnalyzerConfig.usageApis]
+  /// with a resolved path (or a variable that resolves to that path).
+  used,
+
+  /// Path appears via const/map/wrapper/dynamic template, but not as a confirmed
+  /// direct load — treat as a warning, not a hard unused failure.
+  indirect,
+
+  /// On disk / inventoried, with no resolved reference in Dart.
+  unused,
+
+  /// @nodoc Kept for older call sites; same as [used].
   widget,
 
-  /// Path string appears in Dart, but not next to an asset widget API.
+  /// @nodoc Kept for older call sites; same as [indirect].
   referenceOnly,
-
-  /// Declared / on disk but never mentioned in project Dart sources.
-  unused,
 }
 
 /// One place an asset path was seen in source.
@@ -26,14 +34,27 @@ class SmartAssetReference {
   /// 1-based line number.
   final int line;
 
-  /// Whether this hit looks like a real widget load.
+  /// Classification of this hit.
   final SmartAssetUsageKind kind;
 
   /// Short surrounding code for the report.
   final String snippet;
 
   @override
-  String toString() => '$file:$line [$kind] $snippet';
+  String toString() => '$file:$line [${_label(kind)}] $snippet';
+
+  static String _label(SmartAssetUsageKind kind) {
+    switch (kind) {
+      case SmartAssetUsageKind.used:
+      case SmartAssetUsageKind.widget:
+        return 'used';
+      case SmartAssetUsageKind.indirect:
+      case SmartAssetUsageKind.referenceOnly:
+        return 'indirect';
+      case SmartAssetUsageKind.unused:
+        return 'unused';
+    }
+  }
 }
 
 /// Report for a single asset file.
@@ -51,14 +72,16 @@ class SmartAssetReport {
   /// Overall classification for this asset.
   final SmartAssetUsageKind usage;
 
-  /// All source hits (widget + reference-only).
+  /// All source hits.
   final List<SmartAssetReference> references;
 
-  /// Whether the asset is loaded by an image/SVG-style API somewhere.
-  bool get isUsedInWidget => usage == SmartAssetUsageKind.widget;
+  /// Confirmed load via a known asset API.
+  bool get isUsedInWidget =>
+      usage == SmartAssetUsageKind.used || usage == SmartAssetUsageKind.widget;
 
-  /// Whether the asset can be deleted safely (no widget use).
-  bool get isLikelyUnused => usage != SmartAssetUsageKind.widget;
+  /// Safe to treat as delete-candidate (no used/indirect hits).
+  bool get isLikelyUnused =>
+      usage == SmartAssetUsageKind.unused;
 
   @override
   String toString() {
@@ -89,18 +112,29 @@ class SmartAssetScanResult {
   /// How many Dart files were searched.
   final int scannedDartFileCount;
 
-  /// Assets never loaded via Image / SVG / AssetImage APIs.
+  /// Confirmed unused — safe CI failure candidates.
   List<SmartAssetReport> get unused => reports
       .where((r) => r.usage == SmartAssetUsageKind.unused)
       .toList(growable: false);
 
-  /// Path string found, but not in a widget API.
-  List<SmartAssetReport> get referenceOnly => reports
-      .where((r) => r.usage == SmartAssetUsageKind.referenceOnly)
+  /// Indirect / unresolved / const-map / dynamic-template usage.
+  List<SmartAssetReport> get indirect => reports
+      .where(
+        (r) =>
+            r.usage == SmartAssetUsageKind.indirect ||
+            r.usage == SmartAssetUsageKind.referenceOnly,
+      )
       .toList(growable: false);
 
-  /// Properly used in an asset widget API.
+  /// @nodoc Alias of [indirect].
+  List<SmartAssetReport> get referenceOnly => indirect;
+
+  /// Confirmed used via asset APIs.
   List<SmartAssetReport> get used => reports
-      .where((r) => r.usage == SmartAssetUsageKind.widget)
+      .where(
+        (r) =>
+            r.usage == SmartAssetUsageKind.used ||
+            r.usage == SmartAssetUsageKind.widget,
+      )
       .toList(growable: false);
 }

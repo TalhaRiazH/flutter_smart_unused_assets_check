@@ -1,3 +1,13 @@
+## 0.2.0
+
+* Resolve const string concatenation (`'$_a/$_b/c.png'` → full path).
+* Follow short-lived variables (`final p = AppImages.x; Image.asset(p)`).
+* Config: `usageApis`, `pathAliases`, `ignorePaths`, `failOnIndirect`.
+* CLI: `--usage-api`, `--path-alias`, `--ignore-path`, `--fail-on-indirect`.
+* Dynamic path templates mark matching folder files as **indirect**, not unused.
+* Report sections: USED / INDIRECT / UNUSED; exit `1` only on confirmed unused by default.
+* Built-in wrappers: ExactAssetImage, Lottie, Rive, rootBundle, FlutterGen, AudioPlayer.setAsset, and more.
+
 ## 0.1.3
 
 * Add CLI demo screenshots to the README.

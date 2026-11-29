@@ -1,15 +1,20 @@
 import 'file_scan_stub.dart' if (dart.library.io) 'file_scan_io.dart' as fs;
 
+import 'smart_asset_config.dart';
 import 'smart_asset_issue.dart';
 
-/// Inventories assets and checks whether they are loaded by real Flutter
-/// asset widgets / APIs — not merely mentioned as a string in a class.
+/// Inventories assets and classifies usage with const resolution, wrappers,
+/// path aliases, and dynamic templates — not only `Image.asset('literal')`.
 class SmartAssetAnalyzer {
   /// Creates an analyzer.
   const SmartAssetAnalyzer({
+    this.config = const SmartAssetAnalyzerConfig(),
     this.assetExtensions = _defaultAssetExtensions,
     this.dartRoots = const ['lib'],
   });
+
+  /// Aliases, custom APIs, ignore paths, CI policy.
+  final SmartAssetAnalyzerConfig config;
 
   /// File extensions treated as assets (lowercase, with dot).
   final Set<String> assetExtensions;
@@ -27,26 +32,31 @@ class SmartAssetAnalyzer {
     '.svg',
     '.json',
     '.riv',
+    '.mp3',
+    '.wav',
+    '.m4a',
   };
 
-  /// Call forms that mean the asset is actually loaded.
-  /// `$p` is replaced with an escaped path alternative group.
-  static const List<String> _widgetCallTemplates = [
-    r'Image\s*\.\s*asset\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'AssetImage\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'ExactAssetImage\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'SvgPicture\s*\.\s*asset\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'Lottie\s*\.\s*asset\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'RiveAnimation\s*\.\s*asset\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'RiveFile\s*\.\s*asset\s*\(\s*(?:\w+\s*:\s*)?$p',
-    r'rootBundle\s*\.\s*load(?:String)?\s*\(\s*$p',
-    r'precacheImage\s*\(\s*AssetImage\s*\(\s*$p',
+  static const List<String> _builtInApis = [
+    'Image.asset',
+    'AssetImage',
+    'ExactAssetImage',
+    'SvgPicture.asset',
+    'Lottie.asset',
+    'RiveAnimation.asset',
+    'RiveFile.asset',
+    'rootBundle.load',
+    'rootBundle.loadString',
+    'precacheImage',
+    'DecorationImage',
+    'AssetGenImage',
+    'SvgGenImage',
+    'CachedNetworkImage', // sometimes used with asset fallbacks
+    'AudioPlayer.setAsset',
+    'setAsset',
   ];
 
   /// Scan a Flutter project at [projectRoot].
-  ///
-  /// [assetPaths] are project-relative folders or files
-  /// (e.g. `assets/images`, `assets/svgs`).
   SmartAssetScanResult scanProject({
     required String projectRoot,
     required List<String> assetPaths,
@@ -54,20 +64,114 @@ class SmartAssetAnalyzer {
     final root = _normalizeDir(projectRoot);
     final assets = _inventoryAssets(root, assetPaths);
     final dartFiles = _inventoryDart(root);
+    final sources = <String, String>{
+      for (final path in dartFiles)
+        _projectRelative(root, path): fs.readFileAsString(path),
+    };
+    return _scan(assets: assets, sources: sources);
+  }
 
+  /// Analyze in-memory sources (unit tests).
+  SmartAssetScanResult scanSources({
+    required List<String> assets,
+    required Map<String, String> sources,
+  }) {
+    final normalized =
+        assets.map(_normalizeAssetKey).toList(growable: false);
+    final normalizedSources = <String, String>{
+      for (final e in sources.entries)
+        e.key.replaceAll('\\', '/'): e.value,
+    };
+    return _scan(assets: normalized, sources: normalizedSources);
+  }
+
+  SmartAssetScanResult _scan({
+    required List<String> assets,
+    required Map<String, String> sources,
+  }) {
+    final consts = _buildConstTable(sources);
+    final dynamicDirs = _collectDynamicDirectories(sources);
     final refsByAsset = <String, List<SmartAssetReference>>{
       for (final asset in assets) asset: <SmartAssetReference>[],
     };
 
-    for (final dartPath in dartFiles) {
-      final source = fs.readFileAsString(dartPath);
-      final relativeDart = _projectRelative(root, dartPath);
-      _collectReferences(
+    // Map each disk asset → search keys (logical + aliased + basename).
+    final keysByAsset = <String, Set<String>>{
+      for (final asset in assets) asset: _searchKeysFor(asset, assets),
+    };
+
+    // Reverse: resolved path string → assets it may refer to.
+    final assetsByKey = <String, Set<String>>{};
+    for (final entry in keysByAsset.entries) {
+      for (final key in entry.value) {
+        assetsByKey.putIfAbsent(key, () => <String>{}).add(entry.key);
+      }
+    }
+
+    // Const symbols that resolve to an asset key.
+    final constToAssets = <String, Set<String>>{};
+    for (final entry in consts.entries) {
+      final value = entry.value;
+      final hits = assetsByKey[value];
+      if (hits != null && hits.isNotEmpty) {
+        constToAssets[entry.key] = Set<String>.from(hits);
+      }
+    }
+
+    for (final sourceEntry in sources.entries) {
+      final dartFile = sourceEntry.key;
+      final source = sourceEntry.value;
+      final lines = source.split('\n');
+
+      _collectDirectAndMentions(
         source: source,
-        dartFile: relativeDart,
-        assets: assets,
+        lines: lines,
+        dartFile: dartFile,
+        assetsByKey: assetsByKey,
         refsByAsset: refsByAsset,
       );
+
+      _collectConstAndWrapperUsage(
+        source: source,
+        lines: lines,
+        dartFile: dartFile,
+        constToAssets: constToAssets,
+        refsByAsset: refsByAsset,
+      );
+
+      _collectVariableFollow(
+        source: source,
+        lines: lines,
+        dartFile: dartFile,
+        constToAssets: constToAssets,
+        assetsByKey: assetsByKey,
+        refsByAsset: refsByAsset,
+      );
+    }
+
+    // Dynamic templates: mark matching disk files as indirect (not unused).
+    for (final dirPrefix in dynamicDirs) {
+      for (final asset in assets) {
+        final logicals = _logicalPrefixes(asset)..add(asset);
+        if (!logicals.any((p) => p.startsWith(dirPrefix))) continue;
+        final refs = refsByAsset[asset]!;
+        final hasUsed = refs.any((r) => r.kind == SmartAssetUsageKind.used);
+        final hasIndirect = refs.any(
+          (r) =>
+              r.kind == SmartAssetUsageKind.indirect ||
+              r.kind == SmartAssetUsageKind.referenceOnly,
+        );
+        if (!hasUsed && !hasIndirect) {
+          refs.add(
+            SmartAssetReference(
+              file: '(dynamic template)',
+              line: 0,
+              kind: SmartAssetUsageKind.indirect,
+              snippet: 'Matches dynamic path under $dirPrefix…',
+            ),
+          );
+        }
+      }
     }
 
     final reports = <SmartAssetReport>[];
@@ -86,157 +190,358 @@ class SmartAssetAnalyzer {
     return SmartAssetScanResult(
       reports: reports,
       scannedAssetCount: assets.length,
-      scannedDartFileCount: dartFiles.length,
-    );
-  }
-
-  /// Analyze in-memory sources (unit tests).
-  SmartAssetScanResult scanSources({
-    required List<String> assets,
-    required Map<String, String> sources,
-  }) {
-    final normalizedAssets =
-        assets.map(_normalizeAssetKey).toList(growable: false);
-    final refsByAsset = <String, List<SmartAssetReference>>{
-      for (final asset in normalizedAssets) asset: <SmartAssetReference>[],
-    };
-
-    for (final entry in sources.entries) {
-      _collectReferences(
-        source: entry.value,
-        dartFile: entry.key.replaceAll('\\', '/'),
-        assets: normalizedAssets,
-        refsByAsset: refsByAsset,
-      );
-    }
-
-    final reports = <SmartAssetReport>[];
-    for (final asset in normalizedAssets) {
-      final refs = refsByAsset[asset] ?? const <SmartAssetReference>[];
-      reports.add(
-        SmartAssetReport(
-          assetPath: asset,
-          usage: _classify(refs),
-          references: refs,
-        ),
-      );
-    }
-    reports.sort((a, b) => a.assetPath.compareTo(b.assetPath));
-
-    return SmartAssetScanResult(
-      reports: reports,
-      scannedAssetCount: normalizedAssets.length,
       scannedDartFileCount: sources.length,
     );
   }
 
-  void _collectReferences({
+  void _collectDirectAndMentions({
     required String source,
+    required List<String> lines,
     required String dartFile,
-    required List<String> assets,
+    required Map<String, Set<String>> assetsByKey,
     required Map<String, List<SmartAssetReference>> refsByAsset,
   }) {
-    final lines = source.split('\n');
+    final literal = RegExp('''(['"])([^'"]+?)\\1''');
+    for (final match in literal.allMatches(source)) {
+      if (_isInLineComment(lines, match.start)) continue;
+      final raw = _normalizeAssetKey(match.group(2)!.split('?').first);
+      final assets = assetsByKey[raw];
+      if (assets == null || assets.isEmpty) continue;
 
-    for (final asset in assets) {
-      final keys = _searchKeysFor(asset, assets);
-      for (final key in keys) {
-        // Widget / API loads (path must be an argument of the call).
-        for (final template in _widgetCallTemplates) {
-          final pattern = template.replaceAll(r'$p', _quotedPathPattern(key));
-          final re = RegExp(pattern, multiLine: true);
-          for (final match in re.allMatches(source)) {
-            if (_isInLineComment(lines, match.start)) continue;
-            final line = _lineNumberForOffset(lines, match.start);
+      final isApi = _isInsideUsageApi(source, match.start);
+      final kind =
+          isApi ? SmartAssetUsageKind.used : SmartAssetUsageKind.indirect;
+      final line = _lineNumberForOffset(lines, match.start);
+      for (final asset in assets) {
+        refsByAsset[asset]!.add(
+          SmartAssetReference(
+            file: dartFile,
+            line: line,
+            kind: kind,
+            snippet: _snippet(lines, line - 1),
+          ),
+        );
+      }
+    }
+  }
+
+  void _collectConstAndWrapperUsage({
+    required String source,
+    required List<String> lines,
+    required String dartFile,
+    required Map<String, Set<String>> constToAssets,
+    required Map<String, List<SmartAssetReference>> refsByAsset,
+  }) {
+    for (final entry in constToAssets.entries) {
+      final symbol = entry.key; // e.g. AppImages.cardQuran or cardQuran
+      final assets = entry.value;
+      final patterns = <RegExp>[
+        RegExp('\\b${RegExp.escape(symbol)}\\b'),
+      ];
+      // Also short field name if Class.field
+      if (symbol.contains('.')) {
+        final short = symbol.split('.').last;
+        patterns.add(RegExp('\\b${RegExp.escape(symbol.split('.').first)}'
+            '\\s*\\.\\s*${RegExp.escape(short)}\\b'));
+      }
+
+      for (final re in patterns) {
+        for (final match in re.allMatches(source)) {
+          if (_isInLineComment(lines, match.start)) continue;
+          final line = _lineNumberForOffset(lines, match.start);
+          final used = _isInsideUsageApi(source, match.start);
+          final kind =
+              used ? SmartAssetUsageKind.used : SmartAssetUsageKind.indirect;
+          for (final asset in assets) {
             refsByAsset[asset]!.add(
               SmartAssetReference(
                 file: dartFile,
                 line: line,
-                kind: SmartAssetUsageKind.widget,
+                kind: kind,
                 snippet: _snippet(lines, line - 1),
               ),
             );
           }
         }
-
-        // Any other quoted mention of the path.
-        final mention = RegExp(_quotedPathPattern(key));
-        for (final match in mention.allMatches(source)) {
-          final lineIndex = _lineNumberForOffset(lines, match.start) - 1;
-          final lineText = lines[lineIndex];
-          if (lineText.trimLeft().startsWith('//')) continue;
-
-          // Skip if this span was already counted as a widget hit on this line.
-          final alreadyWidget = refsByAsset[asset]!.any(
-            (r) =>
-                r.kind == SmartAssetUsageKind.widget &&
-                r.file == dartFile &&
-                r.line == lineIndex + 1,
-          );
-          if (alreadyWidget) continue;
-
-          // Skip if this mention sits inside a widget-call match span.
-          if (_insideWidgetCall(source, match.start, key)) continue;
-
-          refsByAsset[asset]!.add(
-            SmartAssetReference(
-              file: dartFile,
-              line: lineIndex + 1,
-              kind: SmartAssetUsageKind.referenceOnly,
-              snippet: _snippet(lines, lineIndex),
-            ),
-          );
-        }
       }
     }
   }
 
-  bool _insideWidgetCall(String source, int offset, String key) {
-    final lines = source.split('\n');
-    for (final template in _widgetCallTemplates) {
-      final pattern = template.replaceAll(r'$p', _quotedPathPattern(key));
-      final re = RegExp(pattern, multiLine: true);
-      for (final match in re.allMatches(source)) {
-        if (_isInLineComment(lines, match.start)) continue;
-        if (offset >= match.start && offset < match.end) return true;
+  void _collectVariableFollow({
+    required String source,
+    required List<String> lines,
+    required String dartFile,
+    required Map<String, Set<String>> constToAssets,
+    required Map<String, Set<String>> assetsByKey,
+    required Map<String, List<SmartAssetReference>> refsByAsset,
+  }) {
+    // final p = AppImages.x;  or  final p = 'assets/...';
+    final assign = RegExp(
+      r'(?:final|var|const)\s+(\w+)\s*=\s*([^;]+);',
+      multiLine: true,
+    );
+    for (final match in assign.allMatches(source)) {
+      if (_isInLineComment(lines, match.start)) continue;
+      final varName = match.group(1)!;
+      final rhs = match.group(2)!.trim();
+      final assets = <String>{};
+
+      final quoted = RegExp(r'''['"]([^'"]+)['"]''').firstMatch(rhs);
+      if (quoted != null) {
+        final path = _normalizeAssetKey(quoted.group(1)!);
+        final hits = assetsByKey[path];
+        if (hits != null) assets.addAll(hits);
+      }
+
+      for (final symbol in constToAssets.keys) {
+        if (RegExp('\\b${RegExp.escape(symbol)}\\b').hasMatch(rhs)) {
+          assets.addAll(constToAssets[symbol]!);
+          continue;
+        }
+        if (symbol.contains('.')) {
+          final parts = symbol.split('.');
+          if (rhs.contains(parts.first) &&
+              RegExp('\\b${RegExp.escape(parts.last)}\\b').hasMatch(rhs)) {
+            assets.addAll(constToAssets[symbol]!);
+          }
+        }
+      }
+
+      if (assets.isEmpty) continue;
+
+      // Look ahead ~25 lines for usage of varName in an API
+      final startLine = _lineNumberForOffset(lines, match.start);
+      final endLine = (startLine + 25).clamp(0, lines.length);
+      final window = lines.sublist(startLine - 1, endLine).join('\n');
+      final usedInApi = _apiNames().any((api) {
+        final leaf = api.split('.').last;
+        return RegExp(
+          '${RegExp.escape(leaf)}\\s*\\([^;]*\\b$varName\\b',
+          multiLine: true,
+        ).hasMatch(window);
+      });
+
+      if (!usedInApi) continue; // bare assign already counted as indirect via literals
+
+      for (final asset in assets) {
+        refsByAsset[asset]!.add(
+          SmartAssetReference(
+            file: dartFile,
+            line: startLine,
+            kind: SmartAssetUsageKind.used,
+            snippet: _snippet(lines, startLine - 1),
+          ),
+        );
+      }
+    }
+  }
+
+  List<String> _apiNames() {
+    return [..._builtInApis, ...config.usageApis];
+  }
+
+  bool _isInsideUsageApi(String source, int offset) {
+    final start = (offset - 220).clamp(0, source.length);
+    var window = source.substring(start, offset);
+    // Strip // comments per line in window
+    window = window
+        .split('\n')
+        .map((line) {
+          final i = line.indexOf('//');
+          return i < 0 ? line : line.substring(0, i);
+        })
+        .join('\n');
+
+    for (final api in _apiNames()) {
+      final parts = api.split('.');
+      late RegExp re;
+      if (parts.length == 1) {
+        re = RegExp('${RegExp.escape(parts.first)}\\s*\\(');
+      } else {
+        re = RegExp(
+          '${RegExp.escape(parts.first)}\\s*\\.\\s*${RegExp.escape(parts.last)}\\s*\\(',
+        );
+      }
+      if (re.hasMatch(window)) return true;
+    }
+    // path: / asset: named args often used by wrappers
+    if (RegExp(r'(?:path|asset|image|name)\s*:\s*$').hasMatch(window.trimRight())) {
+      // Check a bit further back for a wrapper constructor
+      final start2 = (offset - 320).clamp(0, source.length);
+      final wider = source.substring(start2, offset);
+      for (final api in _apiNames()) {
+        final name = api.split('.').first;
+        if (RegExp('${RegExp.escape(name)}\\s*\\(').hasMatch(wider)) {
+          return true;
+        }
       }
     }
     return false;
   }
 
-  bool _isInLineComment(List<String> lines, int offset) {
-    final lineIndex = _lineNumberForOffset(lines, offset) - 1;
-    if (lineIndex < 0 || lineIndex >= lines.length) return false;
-    final line = lines[lineIndex];
-    var column = offset;
-    for (var i = 0; i < lineIndex; i++) {
-      column -= lines[i].length + 1;
+  /// Build Class.field / field → resolved string path.
+  Map<String, String> _buildConstTable(Map<String, String> sources) {
+    final simple = <String, String>{};
+    final rawInterpolated = <String, String>{};
+
+    final classConst = RegExp(
+      r'class\s+(\w+)[^{]*\{([\s\S]*?)^\}',
+      multiLine: true,
+    );
+    final fieldConst = RegExp(
+      r'static\s+const\s+(?:\w+\s+)?(\w+)\s*=\s*([^;]+);',
+    );
+    final topConst = RegExp(
+      r'(?:static\s+)?const\s+(?:\w+\s+)?(\w+)\s*=\s*([^;]+);',
+    );
+
+    for (final source in sources.values) {
+      for (final classMatch in classConst.allMatches(source)) {
+        final className = classMatch.group(1)!;
+        final body = classMatch.group(2)!;
+        for (final field in fieldConst.allMatches(body)) {
+          final name = field.group(1)!;
+          final rhs = field.group(2)!.trim();
+          final key = '$className.$name';
+          final lit = _unwrapQuotes(rhs);
+          if (lit != null && !lit.contains(r'$')) {
+            simple[key] = _normalizeAssetKey(lit);
+            simple[name] = simple[key]!;
+          } else {
+            rawInterpolated[key] = rhs;
+            rawInterpolated[name] = rhs;
+          }
+        }
+      }
+
+      for (final field in topConst.allMatches(source)) {
+        final name = field.group(1)!;
+        final rhs = field.group(2)!.trim();
+        if (simple.containsKey(name) || rawInterpolated.containsKey(name)) {
+          continue;
+        }
+        final lit = _unwrapQuotes(rhs);
+        if (lit != null && !lit.contains(r'$')) {
+          simple[name] = _normalizeAssetKey(lit);
+        } else {
+          rawInterpolated[name] = rhs;
+        }
+      }
     }
-    final commentIdx = line.indexOf('//');
-    return commentIdx >= 0 && column >= commentIdx;
+
+    // Fixed-point resolve interpolations: '$_kidsHome/card_quran.png'
+    var changed = true;
+    var guard = 0;
+    while (changed && guard < 20) {
+      changed = false;
+      guard++;
+      for (final entry in rawInterpolated.entries.toList()) {
+        final resolved = _resolveInterpolation(entry.value, simple);
+        if (resolved != null) {
+          simple[entry.key] = _normalizeAssetKey(resolved);
+          rawInterpolated.remove(entry.key);
+          changed = true;
+        }
+      }
+    }
+
+    return simple;
   }
 
-  /// Full path plus basename when the basename is unique among [assets].
-  List<String> _searchKeysFor(String asset, List<String> assets) {
-    final keys = <String>{asset};
+  String? _unwrapQuotes(String rhs) {
+    final m = RegExp(r'''^['"](.*)['"]$''').firstMatch(rhs.trim());
+    return m?.group(1);
+  }
+
+  String? _resolveInterpolation(String rhs, Map<String, String> simple) {
+    var text = rhs.trim();
+    final wrapped = _unwrapQuotes(text);
+    if (wrapped != null) text = wrapped;
+
+    // Replace $_name, $name, and ${name}
+    final pattern = RegExp(r'\$\{?_?([A-Za-z]\w*)\}?');
+    final missing = <String>[];
+    final out = text.replaceAllMapped(pattern, (m) {
+      final name = m.group(1)!;
+      String? value = simple[name] ?? simple['_$name'];
+      if (value == null) {
+        for (final e in simple.entries) {
+          if (e.key.endsWith('.$name') || e.key.endsWith('._$name')) {
+            value = e.value;
+            break;
+          }
+        }
+      }
+      if (value == null) {
+        missing.add(name);
+        return m.group(0)!;
+      }
+      return value;
+    });
+    if (missing.isNotEmpty) return null;
+    if (out.contains(r'$')) return null;
+    return out;
+  }
+
+  Set<String> _collectDynamicDirectories(Map<String, String> sources) {
+    final dirs = <String>{};
+    final re = RegExp(r'''['"](assets/[^'"]*\$[^'"]+)['"]''');
+    for (final source in sources.values) {
+      for (final m in re.allMatches(source)) {
+        final template = m.group(1)!;
+        // assets/images/letters/$letter.png → assets/images/letters/
+        final cut = template.indexOf(r'$');
+        if (cut <= 0) continue;
+        var prefix = template.substring(0, cut);
+        final slash = prefix.lastIndexOf('/');
+        if (slash >= 0) {
+          prefix = prefix.substring(0, slash + 1);
+          dirs.add(prefix);
+        }
+      }
+    }
+    return dirs;
+  }
+
+  Set<String> _searchKeysFor(String asset, List<String> allAssets) {
+    final keys = <String>{asset, ..._logicalPrefixes(asset)};
     final base = asset.split('/').last;
-    final sameBase =
-        assets.where((a) => a.split('/').last == base).length == 1;
-    if (sameBase) keys.add(base);
-    return keys.toList(growable: false);
+    if (allAssets.where((a) => a.split('/').last == base).length == 1) {
+      keys.add(base);
+    }
+    return keys;
   }
 
-  String _quotedPathPattern(String path) {
-    final escaped = RegExp.escape(path);
-    return "['\"]$escaped['\"]";
+  /// Disk path plus reverse-aliased logical paths.
+  List<String> _logicalPrefixes(String diskPath) {
+    final out = <String>[];
+    for (final entry in config.pathAliases.entries) {
+      final logical = entry.key.replaceAll('\\', '/');
+      final physical = entry.value.replaceAll('\\', '/');
+      if (diskPath.startsWith(physical)) {
+        out.add('$logical${diskPath.substring(physical.length)}');
+      }
+      // Also: if dart uses physical already, fine
+      if (diskPath.startsWith(logical)) {
+        out.add('$physical${diskPath.substring(logical.length)}');
+      }
+    }
+    return out;
   }
 
   SmartAssetUsageKind _classify(List<SmartAssetReference> refs) {
     if (refs.isEmpty) return SmartAssetUsageKind.unused;
-    if (refs.any((r) => r.kind == SmartAssetUsageKind.widget)) {
-      return SmartAssetUsageKind.widget;
+    if (refs.any((r) => r.kind == SmartAssetUsageKind.used)) {
+      return SmartAssetUsageKind.used;
     }
-    return SmartAssetUsageKind.referenceOnly;
+    if (refs.any(
+      (r) =>
+          r.kind == SmartAssetUsageKind.indirect ||
+          r.kind == SmartAssetUsageKind.referenceOnly,
+    )) {
+      return SmartAssetUsageKind.indirect;
+    }
+    return SmartAssetUsageKind.unused;
   }
 
   List<String> _inventoryAssets(String root, List<String> assetPaths) {
@@ -246,7 +551,8 @@ class SmartAssetAnalyzer {
           ? raw.replaceAll('\\', '/')
           : '$root/${raw.replaceAll('\\', '/')}';
       if (fs.fileExists(abs) && _isAssetFile(abs)) {
-        found.add(_projectRelative(root, abs));
+        final rel = _projectRelative(root, abs);
+        if (!_isIgnored(rel)) found.add(rel);
         continue;
       }
       if (!fs.directoryExists(abs)) continue;
@@ -254,10 +560,19 @@ class SmartAssetAnalyzer {
         abs,
         include: _isAssetFile,
       )) {
-        found.add(_projectRelative(root, file));
+        final rel = _projectRelative(root, file);
+        if (!_isIgnored(rel)) found.add(rel);
       }
     }
     return found.toList()..sort();
+  }
+
+  bool _isIgnored(String relativePath) {
+    for (final prefix in config.ignorePaths) {
+      final p = prefix.replaceAll('\\', '/');
+      if (relativePath == p || relativePath.startsWith(p)) return true;
+    }
+    return false;
   }
 
   List<String> _inventoryDart(String root) {
@@ -270,9 +585,9 @@ class SmartAssetAnalyzer {
         include: (p) =>
             p.endsWith('.dart') &&
             !p.contains('/.dart_tool/') &&
-            !p.endsWith('.g.dart') &&
             !p.endsWith('.freezed.dart'),
       )) {
+        // Include .g.dart for FlutterGen catalogs
         files.add(file);
       }
     }
@@ -288,6 +603,18 @@ class SmartAssetAnalyzer {
       if (lower.endsWith(ext)) return true;
     }
     return false;
+  }
+
+  bool _isInLineComment(List<String> lines, int offset) {
+    final lineIndex = _lineNumberForOffset(lines, offset) - 1;
+    if (lineIndex < 0 || lineIndex >= lines.length) return false;
+    final line = lines[lineIndex];
+    var column = offset;
+    for (var i = 0; i < lineIndex; i++) {
+      column -= lines[i].length + 1;
+    }
+    final commentIdx = line.indexOf('//');
+    return commentIdx >= 0 && column >= commentIdx;
   }
 
   int _lineNumberForOffset(List<String> lines, int offset) {

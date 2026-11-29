@@ -24,7 +24,14 @@ void main(List<String> args) {
     exit(2);
   }
 
-  const analyzer = SmartAssetAnalyzer();
+  final config = SmartAssetAnalyzerConfig(
+    usageApis: _multiFlag(args, '--usage-api'),
+    pathAliases: _parseAliases(_multiFlag(args, '--path-alias')),
+    ignorePaths: _multiFlag(args, '--ignore-path'),
+    failOnIndirect: args.contains('--fail-on-indirect'),
+  );
+
+  final analyzer = SmartAssetAnalyzer(config: config);
   final result = analyzer.scanProject(
     projectRoot: projectRoot,
     assetPaths: assetPaths,
@@ -35,25 +42,32 @@ void main(List<String> args) {
     '${result.scannedDartFileCount} Dart file(s).\n',
   );
 
-  _printSection('USED in Image / SVG / AssetImage APIs', result.used);
+  _printSection('USED (confirmed asset API load)', result.used);
   _printSection(
-    'REFERENCED only (string found, not in an asset widget API)',
-    result.referenceOnly,
+    'INDIRECT (const / map / wrapper / dynamic — warning only)',
+    result.indirect,
   );
-  _printSection('UNUSED (never referenced in Dart)', result.unused);
+  _printSection('UNUSED (confirmed — no resolved reference)', result.unused);
 
   final unusedCount = result.unused.length;
-  final refOnlyCount = result.referenceOnly.length;
-  if (unusedCount == 0 && refOnlyCount == 0) {
-    stdout.writeln('All assets look used in widget APIs.');
+  final indirectCount = result.indirect.length;
+
+  if (unusedCount == 0 && indirectCount == 0) {
+    stdout.writeln('All assets look used in asset APIs.');
     exit(0);
   }
 
   stdout.writeln(
-    '\n$unusedCount unused, $refOnlyCount reference-only '
-    '(not loaded via Image/Svg/AssetImage).',
+    '\n$unusedCount confirmed unused, $indirectCount indirect/unresolved.',
   );
-  exit(1);
+
+  if (unusedCount > 0) {
+    exit(1);
+  }
+  if (config.failOnIndirect && indirectCount > 0) {
+    exit(1);
+  }
+  exit(0);
 }
 
 void _printSection(String title, List<SmartAssetReport> reports) {
@@ -73,6 +87,32 @@ void _printSection(String title, List<SmartAssetReport> reports) {
   stdout.writeln();
 }
 
+Map<String, String> _parseAliases(List<String> raw) {
+  final out = <String, String>{};
+  for (final item in raw) {
+    final sep = item.contains('=>')
+        ? '=>'
+        : (item.contains('=') ? '=' : null);
+    if (sep == null) {
+      stderr.writeln(
+        'Ignoring bad --path-alias "$item" (expected logical=physical).',
+      );
+      continue;
+    }
+    final i = item.indexOf(sep);
+    final logical = item.substring(0, i).trim();
+    final physical = item.substring(i + sep.length).trim();
+    if (logical.isEmpty || physical.isEmpty) {
+      stderr.writeln(
+        'Ignoring bad --path-alias "$item" (expected logical=physical).',
+      );
+      continue;
+    }
+    out[logical] = physical;
+  }
+  return out;
+}
+
 List<String> _defaultAssetPaths(String projectRoot) {
   const candidates = [
     'assets',
@@ -80,6 +120,7 @@ List<String> _defaultAssetPaths(String projectRoot) {
     'assets/svgs',
     'assets/icons',
     'assets/lottie',
+    'assets/bundled_media',
   ];
   return candidates
       .where((p) => Directory('$projectRoot/$p').existsSync())
@@ -108,16 +149,32 @@ void _usage() {
 flutter_smart_unused_assets_check — find unused Flutter assets
 
 Usage:
-  dart run flutter_smart_unused_assets_check [--project .] [--assets PATH]...
+  dart run flutter_smart_unused_assets_check [options]
+
+Options:
+  --project PATH              Flutter app root (default: .)
+  --assets PATH               Asset folder (repeatable)
+  --usage-api NAME            Extra loader API, e.g. AppMediaImage (repeatable)
+  --path-alias L=P            Map logical prefix to disk prefix (repeatable)
+                              e.g. assets/images/=assets/bundled_media/
+  --ignore-path PREFIX        Skip inventory under this prefix (repeatable)
+  --fail-on-indirect          Exit 1 on indirect usage too (default: off)
+  -h, --help                  Show this help
 
 Examples:
   dart run flutter_smart_unused_assets_check
-  dart run flutter_smart_unused_assets_check --assets assets/images --assets assets/svgs
-  dart run flutter_smart_unused_assets_check --project /path/to/app --assets assets
+  dart run flutter_smart_unused_assets_check --assets assets/images
+  dart run flutter_smart_unused_assets_check \\
+    --usage-api AppMediaImage \\
+    --path-alias assets/images/=assets/bundled_media/
 
 Exit codes:
-  0  all assets used in widget APIs
-  1  unused and/or reference-only assets found
+  0  no confirmed unused (indirect warnings alone do not fail)
+  1  confirmed unused found (or indirect if --fail-on-indirect)
   2  invalid arguments / missing paths
+
+Note:
+  USED = confirmed load via a known / configured asset API.
+  Many apps need --usage-api and --path-alias for custom loaders and remaps.
 ''');
 }

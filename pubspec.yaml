@@ -1,8 +1,8 @@
 name: flutter_smart_unused_assets_check
 description: >
-  Finds unused Flutter assets by checking real Image / SvgPicture / AssetImage
-  widget usage — not just whether a path string appears in a file.
-version: 0.1.3
+  Finds unused Flutter assets with const path resolution, custom loaders,
+  path aliases, and dynamic templates — not only Image.asset literals.
+version: 0.2.0
 homepage: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 repository: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 issue_tracker: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check/issues
