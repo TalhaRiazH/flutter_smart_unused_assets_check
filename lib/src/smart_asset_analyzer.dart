@@ -839,9 +839,7 @@ class SmartAssetAnalyzer {
         }
         // Apply aliases so disk paths under bundled_media match
         dirs.add(prefix);
-        for (final aliased in _aliasedPaths(prefix)) {
-          dirs.add(aliased.endsWith('/') ? aliased : '$aliased');
-        }
+        dirs.addAll(_aliasedPaths(prefix));
         // If prefix lacks trailing path from alias physical
         for (final entry in config.pathAliases.entries) {
           final logical = entry.key;
