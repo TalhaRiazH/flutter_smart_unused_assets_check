@@ -27,7 +27,6 @@ A template only covers **direct children** of its resolved directory, with optio
 ```bash
 flutter pub add flutter_smart_unused_assets_check --dev
 dart run flutter_smart_unused_assets_check --assets assets
-# equivalent: dart run flutter_smart_unused_assets_check:unused_assets_check --assets assets
 ```
 
 ### Optional `unused_assets.yaml`

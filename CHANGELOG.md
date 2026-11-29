@@ -1,6 +1,12 @@
+## 0.4.2
+
+* Add `bin/flutter_smart_unused_assets_check.dart` so
+  `dart run flutter_smart_unused_assets_check` finds the entry script
+  (pubspec map alone was not enough).
+
 ## 0.4.1
 
-* Register package-named executable so `dart run flutter_smart_unused_assets_check` works without `:unused_assets_check`.
+* Register package-named executable in pubspec (insufficient alone — see 0.4.2).
 
 ## 0.4.0
 
