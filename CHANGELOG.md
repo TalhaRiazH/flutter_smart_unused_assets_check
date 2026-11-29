@@ -1,3 +1,7 @@
+## 0.1.3
+
+* Add CLI demo screenshots to the README.
+
 ## 0.1.2
 
 * Clarify CLI-first usage and document all scanner commands in the README.

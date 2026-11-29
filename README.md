@@ -4,6 +4,14 @@
 
 There is no runtime overlay or app host. You run it from the terminal (or CI). It inventories files under `assets/images`, `assets/svgs`, etc., then searches your Dart sources. An asset only counts as **used** when it is loaded through APIs like `Image.asset`, `AssetImage`, `SvgPicture.asset`, `Lottie.asset`, or `rootBundle.load`. A constant or comment that merely names the path is **reference-only**, not used.
 
+**USED.** Terminal scan of a real app — assets loaded via `Image.asset` / `AssetImage` / `rootBundle`, with file and line.
+
+![CLI showing USED assets with widget hits and line numbers](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_used.png)
+
+**UNUSED summary.** End of the report — unused paths plus the unused / reference-only counts.
+
+![CLI unused asset list and summary counts](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_unused.png)
+
 **Step 1 — Add the package** (dev dependency is enough)
 
 ```bash
