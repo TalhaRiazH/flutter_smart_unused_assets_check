@@ -1,3 +1,7 @@
+## 0.1.2
+
+* Clarify CLI-first usage and document all scanner commands in the README.
+
 ## 0.1.1
 
 * Add an example app demonstrating used, reference-only, and unused assets.
