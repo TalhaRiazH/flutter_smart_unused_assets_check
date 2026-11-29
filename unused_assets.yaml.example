@@ -1,0 +1,12 @@
+# Copy to your app root as unused_assets.yaml
+usage_apis:
+  - AppMediaImage
+  - AppMediaSvg
+  - MediaAssets.audioSource
+path_aliases:
+  assets/images/: assets/bundled_media/
+ignore_paths:
+  - assets/bundled_media/images/
+types: images,svg,audio
+fail_on_indirect: false
+assume_folder_used_if_template: true

@@ -1,124 +1,102 @@
 # flutter_smart_unused_assets_check
 
-**CLI tool** that finds unused Flutter assets with **const path resolution**, **custom loaders**, **path aliases**, and **dynamic templates** — not only `Image.asset('literal')`.
+**CLI** that finds unused Flutter assets by resolving **real load pipelines** — not only `Image.asset('literal')`.
 
-**USED** means a confirmed load via a known or configured asset API. Paths that only appear in consts, maps, or dynamic templates are **INDIRECT** (warnings). Only **confirmed UNUSED** fails CI by default.
+It follows const concatenation, model fields (`imagePath: AppImages.x` → `AppMediaImage(path: game.imagePath)`), path aliases, stem matches (`.png` ↔ `.webp`), audio APIs, and dynamic templates.
 
-**USED.** Terminal scan of a real app — assets loaded via `Image.asset` / `AssetImage` / `rootBundle`, with file and line.
+**USED** = confirmed load via a known/configured API or multi-hop field into one.  
+**INDIRECT** = const / catalog / dynamic template (warning).  
+**UNUSED** = no resolved reference — only this fails CI by default.
 
-![CLI showing USED assets with widget hits and line numbers](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_used.png)
+![CLI showing USED assets](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_used.png)
 
-**UNUSED summary.** End of the report — unused paths plus unused / indirect counts.
-
-![CLI unused asset list and summary counts](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_unused.png)
-
-**Step 1 — Add the package** (dev dependency is enough)
+![CLI unused summary](https://raw.githubusercontent.com/TalhaRiazH/flutter_smart_safe_area_images/main/screenshots/unused_assets_cli_unused.png)
 
 ```bash
 flutter pub add flutter_smart_unused_assets_check --dev
-```
-
-**Step 2 — Run the CLI from your app root**
-
-```bash
 dart run flutter_smart_unused_assets_check
 ```
 
-## CLI commands
+## Recommended: `unused_assets.yaml`
 
-| Command | What it does |
-| --- | --- |
-| `dart run flutter_smart_unused_assets_check` | Scan current project; auto-detect asset folders |
-| `… --assets assets/images` | Scan only that folder (repeatable) |
-| `… --project /path/to/app` | Scan another Flutter app |
-| `… --usage-api AppMediaImage` | Treat custom widget/API as a real loader (repeatable) |
-| `… --path-alias assets/images/=assets/bundled_media/` | Map logical Dart paths → disk paths |
-| `… --ignore-path assets/bundled_media/images/` | Skip inventory under a prefix |
-| `… --fail-on-indirect` | Also exit `1` when only indirect usage remains |
-| `… --help` | Show usage |
-
-### Production-app example
-
-```bash
-dart run flutter_smart_unused_assets_check \
-  --assets assets \
-  --usage-api AppMediaImage \
-  --path-alias assets/images/=assets/bundled_media/ \
-  --ignore-path assets/bundled_media/images/
+```yaml
+usage_apis:
+  - AppMediaImage
+  - AppMediaSvg
+  - MediaAssets.audioSource
+path_aliases:
+  assets/images/: assets/bundled_media/
+ignore_paths:
+  - assets/bundled_media/images/
+types: images,svg,audio
 ```
 
-### Exit codes (CI-friendly)
+Then:
+
+```bash
+dart run flutter_smart_unused_assets_check --assets assets
+```
+
+CLI flags still work and merge on top of the file (`--usage-api`, `--path-alias`, `--ignore-path`, `--types`, `--config`).
+
+## What 0.3 resolves
+
+| Pattern | Result |
+| --- | --- |
+| `'$_kidsHome/card.png'` const concat | Full path |
+| `Game(imagePath: AppImages.x)` → `AppMediaImage(path: game.imagePath)` | **USED** (multi-hop) |
+| `_SpellWord(imageAsset: '$_dir/cat.png')` | Resolved + catalog field |
+| `AudioSource.asset` / `MediaAssets.audioSource` | Built-in + `--usage-api` |
+| Logical `assets/images/…` → disk `bundled_media/…` | `--path-alias` |
+| Dart `.png` / disk `.webp` | Stem match |
+| `'$_sfx/$key'` / `'…/$letter.png'` | Folder → **INDIRECT** |
+
+## CLI
+
+| Flag | Purpose |
+| --- | --- |
+| `--config PATH` | Config file (default `unused_assets.yaml`) |
+| `--assets PATH` | Asset root (repeatable) |
+| `--usage-api NAME` | Custom loader (repeatable) |
+| `--path-alias L=P` | Logical → disk prefix |
+| `--ignore-path PREFIX` | Skip inventory |
+| `--types images,svg,audio` | Limit extensions |
+| `--fail-on-indirect` | Also fail CI on indirect |
+| `--no-assume-folder-templates` | Don’t mark dynamic folders indirect |
+
+### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | No **confirmed unused** (indirect warnings alone do **not** fail) |
-| `1` | Confirmed unused found (or indirect if `--fail-on-indirect`) |
-| `2` | Invalid arguments or missing asset paths |
+| `0` | No confirmed unused |
+| `1` | Confirmed unused (or indirect with `--fail-on-indirect`) |
+| `2` | Bad args / missing folders |
 
-```yaml
-- name: Check unused assets
-  run: dart run flutter_smart_unused_assets_check --assets assets
-```
+## Honesty / limits
 
-## What the report means
+Static analysis cannot prove every runtime path. Prefer deleting only **UNUSED**. Review **INDIRECT** by hand.
 
-| Status | Meaning | CI |
-| --- | --- | --- |
-| **USED** | Resolved path loaded via `Image.asset`, `SvgPicture.asset`, `Lottie.asset`, `rootBundle`, `ExactAssetImage`, FlutterGen, or `--usage-api` | OK |
-| **INDIRECT** | Const / map / dynamic template / bare string — possibly used, not confirmed | Warning |
-| **UNUSED** | No resolved reference in scanned Dart | Fails (`1`) |
+Still hard without config: highly dynamic builders, generated paths outside `lib/`, and loaders not listed in `usage_apis`.
 
-```text
-=== USED (confirmed asset API load) (1) ===
-assets/images/kids/card_quran.png
-  lib/home.dart:12  [used]  return AppMediaImage(path: AppImages.cardQuran);
+If the tool suggests a duplicate-tree ignore (e.g. `bundled_media/images/` vs `bundled_media/`), add it to `ignore_paths`.
 
-=== INDIRECT (const / map / wrapper / dynamic — warning only) (2) ===
-assets/images/letters/a.png
-  (dynamic template):0  [indirect]  Matches dynamic path under assets/images/letters/…
-
-=== UNUSED (confirmed — no resolved reference) (1) ===
-assets/images/orphan.png
-```
-
-## What the scanner resolves
-
-| Case | Support |
-| --- | --- |
-| Const concat (`'$_kidsHome/card_quran.png'`) | Yes — resolves to full path |
-| Custom wrappers (`AppMediaImage(path: …)`) | Yes — via `--usage-api` / `usageApis` |
-| Path remapping / packs | Yes — `--path-alias` / `pathAliases` |
-| `final p = AppImages.x; Image.asset(p)` | Yes — short variable follow |
-| Dynamic `'assets/…/$letter.png'` | Folder matches → **INDIRECT**, not unused |
-| FlutterGen `AssetGenImage` / maps | Treated as usage APIs / string hits |
-| Bare `Image.asset('literal')` only | Insufficient alone — use aliases + usage APIs |
-
-Built-in APIs include: `Image.asset`, `AssetImage`, `ExactAssetImage`, `SvgPicture.asset`, `Lottie.asset`, `RiveAnimation.asset`, `rootBundle.load` / `loadString`, `DecorationImage`, `AudioPlayer.setAsset`, `AssetGenImage`, `SvgGenImage`, and more.
-
-## Optional — programmatic API
+## Programmatic API
 
 ```dart
 import 'package:flutter_smart_unused_assets_check/static.dart';
 
 final result = SmartAssetAnalyzer(
-  config: const SmartAssetAnalyzerConfig(
-    usageApis: ['AppMediaImage'],
-    pathAliases: {'assets/images/': 'assets/bundled_media/'},
-    ignorePaths: ['assets/bundled_media/images/'],
-  ),
-).scanProject(
-  projectRoot: '.',
-  assetPaths: ['assets'],
-);
+  config: SmartAssetAnalyzerConfig.loadFromFile('unused_assets.yaml') ??
+      const SmartAssetAnalyzerConfig(
+        usageApis: ['AppMediaImage'],
+        pathAliases: {'assets/images/': 'assets/bundled_media/'},
+      ),
+).scanProject(projectRoot: '.', assetPaths: ['assets']);
 
-for (final report in result.unused) {
-  print(report.assetPath); // confirmed unused only
+for (final u in result.unused) {
+  print('${u.assetPath} — ${u.note}');
 }
 ```
-
-## Honesty note
-
-Static scanning cannot prove every dynamic load. **USED = confirmed known/configured API.** Many production apps need `--usage-api` and `--path-alias`. Prefer deleting only **UNUSED**; treat **INDIRECT** as a human review list.
 
 ## Author
 

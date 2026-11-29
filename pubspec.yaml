@@ -1,8 +1,8 @@
 name: flutter_smart_unused_assets_check
 description: >
-  Finds unused Flutter assets with const path resolution, custom loaders,
-  path aliases, and dynamic templates — not only Image.asset literals.
-version: 0.2.0
+  Finds unused Flutter assets via multi-hop path pipelines, const resolution,
+  aliases, stem matching, audio APIs, and unused_assets.yaml config.
+version: 0.3.0
 homepage: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 repository: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check
 issue_tracker: https://github.com/TalhaRiazH/flutter_smart_unused_assets_check/issues

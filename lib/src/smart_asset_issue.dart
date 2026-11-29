@@ -1,7 +1,7 @@
 /// How an asset path was classified after scanning Dart sources.
 enum SmartAssetUsageKind {
   /// Loaded via a known asset API / custom [SmartAssetAnalyzerConfig.usageApis]
-  /// with a resolved path (or a variable that resolves to that path).
+  /// with a resolved path (or a multi-hop field that resolves to that path).
   used,
 
   /// Path appears via const/map/wrapper/dynamic template, but not as a confirmed
@@ -16,6 +16,15 @@ enum SmartAssetUsageKind {
 
   /// @nodoc Kept for older call sites; same as [indirect].
   referenceOnly,
+}
+
+/// Why an asset was left unused (when [SmartAssetUsageKind.unused]).
+enum SmartAssetUnusedReason {
+  /// No const, literal, field binding, or dynamic template matched.
+  noReference,
+
+  /// A similar stem/basename exists in Dart but extension or alias missed.
+  possibleAliasOrStemMiss,
 }
 
 /// One place an asset path was seen in source.
@@ -64,6 +73,8 @@ class SmartAssetReport {
     required this.assetPath,
     required this.usage,
     this.references = const [],
+    this.unusedReason,
+    this.note,
   });
 
   /// Project-relative asset path (e.g. `assets/images/logo.png`).
@@ -75,17 +86,23 @@ class SmartAssetReport {
   /// All source hits.
   final List<SmartAssetReference> references;
 
+  /// Set when [usage] is unused.
+  final SmartAssetUnusedReason? unusedReason;
+
+  /// Human-readable hint (why unused / how matched).
+  final String? note;
+
   /// Confirmed load via a known asset API.
   bool get isUsedInWidget =>
       usage == SmartAssetUsageKind.used || usage == SmartAssetUsageKind.widget;
 
   /// Safe to treat as delete-candidate (no used/indirect hits).
-  bool get isLikelyUnused =>
-      usage == SmartAssetUsageKind.unused;
+  bool get isLikelyUnused => usage == SmartAssetUsageKind.unused;
 
   @override
   String toString() {
     final buf = StringBuffer('$assetPath — ${usage.name}');
+    if (note != null) buf.write(' ($note)');
     for (final ref in references) {
       buf.writeln();
       buf.write('  • $ref');
@@ -101,6 +118,7 @@ class SmartAssetScanResult {
     required this.reports,
     required this.scannedAssetCount,
     required this.scannedDartFileCount,
+    this.duplicateTreeHints = const [],
   });
 
   /// One report per discovered asset.
@@ -111,6 +129,9 @@ class SmartAssetScanResult {
 
   /// How many Dart files were searched.
   final int scannedDartFileCount;
+
+  /// Suggested ignore paths for duplicate trees (e.g. bundled_media/images/).
+  final List<String> duplicateTreeHints;
 
   /// Confirmed unused — safe CI failure candidates.
   List<SmartAssetReport> get unused => reports

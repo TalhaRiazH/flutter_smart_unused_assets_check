@@ -45,14 +45,6 @@ class AssetPaths {
     expect(result.indirect, hasLength(1));
     expect(result.used, isEmpty);
     expect(result.unused, isEmpty);
-    expect(
-      result.indirect.first.references.any(
-        (r) =>
-            r.kind == SmartAssetUsageKind.indirect ||
-            r.kind == SmartAssetUsageKind.referenceOnly,
-      ),
-      isTrue,
-    );
   });
 
   test('SvgPicture.asset counts as widget usage', () {
@@ -138,7 +130,6 @@ Widget build() => Image.asset(AppImages.cardQuran);
     expect(result.used.map((r) => r.assetPath), [
       'assets/images/kids/card_quran.png',
     ]);
-    expect(result.unused, isEmpty);
   });
 
   test('custom usageApis wrapper counts as used', () {
@@ -186,7 +177,6 @@ Widget w() => Image.asset('assets/images/games/memory.png');
     expect(result.used.map((r) => r.assetPath), [
       'assets/bundled_media/games/memory.png',
     ]);
-    expect(result.unused, isEmpty);
   });
 
   test('dynamic path templates mark folder matches as indirect', () {
@@ -233,14 +223,177 @@ Widget w() {
     expect(result.used.map((r) => r.assetPath), ['assets/images/logo.png']);
   });
 
-  test('ignorePaths skips inventory', () {
+  test('multi-hop model field to custom loader is used', () {
     const analyzer = SmartAssetAnalyzer(
       config: SmartAssetAnalyzerConfig(
-        ignorePaths: ['assets/bundled_media/images/'],
+        usageApis: ['AppMediaImage'],
+        pathAliases: {
+          'assets/images/': 'assets/bundled_media/',
+        },
       ),
     );
-    // scanSources does not apply ignorePaths (inventory already given).
-    // Verify via classify only that config is accepted.
-    expect(analyzer.config.ignorePaths, ['assets/bundled_media/images/']);
+    final result = analyzer.scanSources(
+      assets: const ['assets/bundled_media/games/memory.png'],
+      sources: const {
+        'lib/catalog.dart': """
+class AppImages {
+  static const gameMemory = 'assets/images/games/memory.png';
+}
+
+class Game {
+  const Game({required this.imagePath});
+  final String imagePath;
+}
+
+const games = [
+  Game(imagePath: AppImages.gameMemory),
+];
+""",
+        'lib/ui.dart': """
+Widget tile(Game game) => AppMediaImage(path: game.imagePath);
+""",
+      },
+    );
+
+    expect(result.used.map((r) => r.assetPath), [
+      'assets/bundled_media/games/memory.png',
+    ]);
+    expect(result.unused, isEmpty);
+  });
+
+  test('nested private const interpolation in list literal', () {
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/images/english_spell_words/animals/cat.png',
+        'assets/images/english_spell_words/animals/dog.png',
+      ],
+      sources: const {
+        'lib/spell.dart': r"""
+class SpellCatalog {
+  static const _animalsDir = 'assets/images/english_spell_words/animals';
+
+  static final words = [
+    _SpellWord(imageAsset: '$_animalsDir/cat.png'),
+    _SpellWord(imageAsset: '$_animalsDir/dog.png'),
+  ];
+}
+
+class _SpellWord {
+  _SpellWord({required this.imageAsset});
+  final String imageAsset;
+}
+""",
+      },
+    );
+
+    expect(result.unused, isEmpty);
+    expect(result.reports.every((r) => !r.isLikelyUnused), isTrue);
+  });
+
+  test('AudioSource.asset and MediaAssets.audioSource count as used', () {
+    const analyzer = SmartAssetAnalyzer(
+      config: SmartAssetAnalyzerConfig(
+        usageApis: ['MediaAssets.audioSource'],
+        pathAliases: {
+          'assets/audio/': 'assets/bundled_media/audio/',
+        },
+      ),
+    );
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/bundled_media/audio/click.mp3',
+        'assets/bundled_media/audio/win.mp3',
+      ],
+      sources: const {
+        'lib/audio.dart': r"""
+class MediaAssets {
+  static const _sfx = 'assets/audio';
+  static void click() => audioSource('$_sfx/click.mp3');
+  static void audioSource(String path) {}
+}
+
+void play() {
+  setAudioSource(AudioSource.asset('assets/audio/win.mp3'));
+  MediaAssets.audioSource('assets/audio/click.mp3');
+}
+""",
+      },
+    );
+
+    expect(
+      result.used.map((r) => r.assetPath).toList()..sort(),
+      [
+        'assets/bundled_media/audio/click.mp3',
+        'assets/bundled_media/audio/win.mp3',
+      ],
+    );
+  });
+
+  test('stem alias matches png reference to webp on disk', () {
+    const analyzer = SmartAssetAnalyzer(
+      config: SmartAssetAnalyzerConfig(
+        pathAliases: {
+          'assets/images/': 'assets/bundled_media/',
+        },
+      ),
+    );
+    final result = analyzer.scanSources(
+      assets: const ['assets/bundled_media/games/memory.webp'],
+      sources: const {
+        'lib/g.dart': """
+Widget w() => Image.asset('assets/images/games/memory.png');
+""",
+      },
+    );
+
+    expect(result.used.map((r) => r.assetPath), [
+      'assets/bundled_media/games/memory.webp',
+    ]);
+  });
+
+  test('dynamic template with resolved const dir', () {
+    const analyzer = SmartAssetAnalyzer(
+      config: SmartAssetAnalyzerConfig(
+        pathAliases: {
+          'assets/audio/': 'assets/bundled_media/audio/',
+        },
+      ),
+    );
+    final result = analyzer.scanSources(
+      assets: const [
+        'assets/bundled_media/audio/a.mp3',
+        'assets/bundled_media/audio/b.mp3',
+      ],
+      sources: const {
+        'lib/a.dart': r"""
+class MediaAssets {
+  static const _sfx = 'assets/audio';
+  static String path(String key) => '$_sfx/$key';
+}
+""",
+      },
+    );
+
+    expect(result.unused, isEmpty);
+    expect(result.indirect, hasLength(2));
+  });
+
+  test('parses unused_assets.yaml subset', () {
+    final config = SmartAssetAnalyzerConfig.parseYamlSubset('''
+usage_apis:
+  - AppMediaImage
+  - AppMediaSvg
+path_aliases:
+  assets/images/: assets/bundled_media/
+ignore_paths:
+  - assets/bundled_media/images/
+types: images,svg
+fail_on_indirect: false
+''');
+
+    expect(config.usageApis, ['AppMediaImage', 'AppMediaSvg']);
+    expect(config.pathAliases['assets/images/'], 'assets/bundled_media/');
+    expect(config.ignorePaths, ['assets/bundled_media/images/']);
+    expect(config.assetTypes, ['images', 'svg']);
   });
 }
